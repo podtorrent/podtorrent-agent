@@ -12,15 +12,12 @@ package comfyvideo
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"math"
-	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -31,6 +28,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/podtorrent/podtorrent-agent/internal/protocol"
 )
 
 type Config struct {
@@ -54,6 +53,19 @@ type Config struct {
 	MaxQueued     int           // unfinished jobs beyond the one rendering; more get 429
 	StatePath     string        // optional: keep jobs here across restarts
 	OutputDir     string        // optional: ComfyUI's output folder; clips there are deleted after Keep
+	// Optional: ComfyUI's input folder. Reference images uploaded for a job are
+	// deleted from it when the job ends. Without it ComfyUI keeps them.
+	InputDir string
+	// "video" (the default) serves /v1/videos; "image" serves
+	// /v1/images/generations and /v1/images/edits.
+	Modality string
+	// Extra request fields the model accepts, beyond the standard ones. They
+	// fill {{name}} placeholders in the workflow. Same shape as the manifest's
+	// models[].params.
+	Params        []protocol.Param
+	MaxImages     int           // images per request for the image modality; default 4
+	MaxInputBytes int           // largest reference image or mask; default 20 MB
+	ImageTimeout  time.Duration // longest an image request waits for ComfyUI; default 10 minutes
 	HTTPClient    *http.Client
 	Log           *slog.Logger
 }
@@ -70,6 +82,7 @@ type job struct {
 	Status   string    `json:"status"` // "", queued, in_progress, completed, failed
 	Finished time.Time `json:"finished,omitzero"`
 	File     *output   `json:"file,omitempty"`
+	Inputs   []string  `json:"inputs,omitempty"` // names of uploaded reference images in ComfyUI's input folder
 	Error    string    `json:"error,omitempty"`
 }
 
@@ -82,15 +95,30 @@ type output struct {
 }
 
 type Adapter struct {
-	cfg  Config
-	mu   sync.Mutex
-	jobs map[string]*job
+	cfg    Config
+	mu     sync.Mutex
+	jobs   map[string]*job
+	active int // image requests being answered
 }
 
 // New checks the workflows, loads saved jobs, and returns an adapter.
 func New(cfg Config) (*Adapter, error) {
 	if len(cfg.Workflows) == 0 {
 		return nil, errors.New("no workflow")
+	}
+	switch cfg.Modality {
+	case "":
+		cfg.Modality = "video"
+	case "video", "image":
+	default:
+		return nil, fmt.Errorf("modality %q must be video or image", cfg.Modality)
+	}
+	std := videoFields
+	if cfg.Modality == "image" {
+		std = imageFields
+	}
+	if err := checkParams(cfg.Params, std); err != nil {
+		return nil, err
 	}
 	for mode, wf := range cfg.Workflows {
 		if err := checkWorkflow(wf); err != nil {
@@ -113,8 +141,17 @@ func New(cfg Config) (*Adapter, error) {
 			return nil, err
 		}
 	}
-	if cfg.FPS <= 0 || cfg.MinSecs <= 0 || cfg.MaxSecs < cfg.MinSecs || cfg.DefSecs < cfg.MinSecs || cfg.DefSecs > cfg.MaxSecs {
+	if cfg.Modality == "video" && (cfg.FPS <= 0 || cfg.MinSecs <= 0 || cfg.MaxSecs < cfg.MinSecs || cfg.DefSecs < cfg.MinSecs || cfg.DefSecs > cfg.MaxSecs) {
 		return nil, errors.New("need fps > 0 and 0 < min seconds <= default <= max")
+	}
+	if cfg.MaxImages <= 0 {
+		cfg.MaxImages = 4
+	}
+	if cfg.MaxInputBytes <= 0 {
+		cfg.MaxInputBytes = maxInputBytes
+	}
+	if cfg.ImageTimeout <= 0 {
+		cfg.ImageTimeout = 10 * time.Minute
 	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 30 * time.Second}
@@ -161,11 +198,16 @@ func checkWorkflow(wf json.RawMessage) error {
 	return nil
 }
 
+// withImage is the suffix of a quality mode's variant used when the request
+// carries a reference image: "best" with an image runs "best-image" if there
+// is one. Variants are not modes of their own.
+const withImage = "-image"
+
 // Modes lists the quality modes, the default first.
 func (a *Adapter) Modes() []string {
 	modes := []string{a.cfg.DefaultMode}
 	for m := range a.cfg.Workflows {
-		if m != a.cfg.DefaultMode {
+		if m != a.cfg.DefaultMode && !strings.HasSuffix(m, withImage) {
 			modes = append(modes, m)
 		}
 	}
@@ -179,7 +221,13 @@ func (a *Adapter) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"object": "list",
 			"data": []map[string]string{{"id": a.cfg.Model, "object": "model", "owned_by": "comfyui"}}})
 	})
+	if a.cfg.Modality == "image" {
+		mux.HandleFunc("POST /v1/images/generations", a.images(false))
+		mux.HandleFunc("POST /v1/images/edits", a.images(true))
+		return mux
+	}
 	mux.HandleFunc("POST /v1/videos", a.submit)
+	mux.HandleFunc("GET /v1/videos", a.list)
 	mux.HandleFunc("GET /v1/videos/{id}", func(w http.ResponseWriter, r *http.Request) {
 		j := a.job(w, r)
 		if j == nil {
@@ -189,6 +237,10 @@ func (a *Adapter) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, a.view(j))
 	})
 	mux.HandleFunc("GET /v1/videos/{id}/content", a.content)
+	mux.HandleFunc("DELETE /v1/videos/{id}", a.remove)
+	mux.HandleFunc("POST /v1/videos/{id}/remix", func(w http.ResponseWriter, r *http.Request) {
+		apiError(w, http.StatusNotImplemented, "this model does not support remix")
+	})
 	return mux
 }
 
@@ -232,100 +284,10 @@ func (a *Adapter) Frames(secs float64) int {
 	return int(math.Round(n))
 }
 
-func (a *Adapter) submit(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Model   string          `json:"model"`
-		Prompt  string          `json:"prompt"`
-		Seconds json.RawMessage `json:"seconds"`
-		Size    string          `json:"size"`
-		Quality string          `json:"quality"`
-	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-		apiError(w, http.StatusBadRequest, "body must be JSON")
-		return
-	}
-	if req.Model != "" && req.Model != a.cfg.Model {
-		apiError(w, http.StatusBadRequest, fmt.Sprintf("model %q is not served here", req.Model))
-		return
-	}
-	if strings.TrimSpace(req.Prompt) == "" {
-		apiError(w, http.StatusBadRequest, "prompt is required")
-		return
-	}
-	secs := a.cfg.DefSecs
-	if s := strings.Trim(string(req.Seconds), `"`); s != "" && s != "null" {
-		v, err := strconv.ParseFloat(s, 64)
-		if err != nil || v < a.cfg.MinSecs || v > a.cfg.MaxSecs {
-			apiError(w, http.StatusBadRequest, fmt.Sprintf("seconds must be from %g to %g", a.cfg.MinSecs, a.cfg.MaxSecs))
-			return
-		}
-		secs = v
-	}
-	size := req.Size
-	if size == "" {
-		size = a.cfg.Sizes[0]
-	}
-	if !slices.Contains(a.cfg.Sizes, size) {
-		apiError(w, http.StatusBadRequest, "size must be one of "+strings.Join(a.cfg.Sizes, ", "))
-		return
-	}
-	mode := req.Quality
-	if mode == "" {
-		mode = a.cfg.DefaultMode
-	}
-	wfRaw, ok := a.cfg.Workflows[mode]
-	if !ok {
-		apiError(w, http.StatusBadRequest, "quality must be one of "+strings.Join(a.Modes(), ", "))
-		return
-	}
-	a.mu.Lock()
-	waiting := 0
-	for _, j := range a.jobs {
-		if !j.ended() {
-			waiting++
-		}
-	}
-	a.mu.Unlock()
-	if waiting > a.cfg.MaxQueued {
-		apiError(w, http.StatusTooManyRequests, "queue full, try again later")
-		return
-	}
-	width, height, _ := parseSize(size)
-	seed, _ := rand.Int(rand.Reader, big.NewInt(1<<48))
-	wf, err := Fill(wfRaw, map[string]any{
-		"prompt": req.Prompt, "width": width, "height": height, "seconds": secs, "fps": a.cfg.FPS,
-		"frames": a.Frames(secs), "seed": seed.Int64(),
-	})
-	if err != nil {
-		apiError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	body, _ := json.Marshal(map[string]any{"prompt": wf, "client_id": "podtorrent-comfy-video"})
-	var queued struct {
-		PromptID string `json:"prompt_id"`
-	}
-	if status, err := a.comfy(r.Context(), http.MethodPost, "/prompt", body, &queued); err != nil || queued.PromptID == "" {
-		a.cfg.Log.Warn("ComfyUI refused the workflow", "status", status, "err", err)
-		apiError(w, http.StatusBadGateway, "ComfyUI refused the job; check the workflow and that ComfyUI is running")
-		return
-	}
-	b := make([]byte, 12)
-	_, _ = rand.Read(b)
-	j := &job{ID: "video_" + hex.EncodeToString(b), PromptID: queued.PromptID, Model: a.cfg.Model, Seconds: secs, Size: size,
-		Mode: mode, Created: time.Now(), Status: "queued"}
-	a.mu.Lock()
-	a.prune()
-	a.jobs[j.ID] = j
-	a.save()
-	a.mu.Unlock()
-	a.cfg.Log.Info("job queued", "id", j.ID, "seconds", secs, "size", size, "quality", mode)
-	writeJSON(w, http.StatusOK, a.view(j))
-}
-
 // Fill returns the workflow with placeholders replaced. A string value that
 // is exactly "{{name}}" becomes the value itself (a number for width,
-// height, seconds, fps, frames and seed); "{{prompt}}" inside a longer string
-// is replaced in place.
+// height, seconds, fps, frames, seed and numeric params, a boolean for
+// boolean ones); "{{name}}" inside a longer string is replaced in place.
 func Fill(workflow json.RawMessage, vals map[string]any) (any, error) {
 	var w any
 	if err := json.Unmarshal(workflow, &w); err != nil {
@@ -343,14 +305,12 @@ func Fill(workflow json.RawMessage, vals map[string]any) (any, error) {
 				t[i] = walk(x)
 			}
 		case string:
-			if strings.HasPrefix(t, "{{") && strings.HasSuffix(t, "}}") {
-				if x, ok := vals[strings.TrimSpace(t[2:len(t)-2])]; ok {
+			if m := placeholderRe.FindStringSubmatch(t); m != nil && m[0] == t {
+				if x, ok := vals[m[1]]; ok {
 					return x
 				}
 			}
-			if p, ok := vals["prompt"].(string); ok {
-				return strings.ReplaceAll(t, "{{prompt}}", p)
-			}
+			return fillString(t, vals)
 		}
 		return v
 	}
@@ -383,15 +343,8 @@ func (a *Adapter) prune() bool {
 		if time.Since(since) <= limit {
 			continue
 		}
-		if a.cfg.OutputDir != "" && j.File != nil && j.File.Type == "output" {
-			root, _ := filepath.Abs(a.cfg.OutputDir)
-			f, _ := filepath.Abs(filepath.Join(root, j.File.Subfolder, j.File.Filename))
-			if rel, err := filepath.Rel(root, f); err == nil && !strings.HasPrefix(rel, "..") {
-				if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
-					a.cfg.Log.Warn("delete clip", "id", id, "err", err)
-				}
-			}
-		}
+		a.deleteOutput(j.File)
+		a.removeInputs(j.Inputs)
 		delete(a.jobs, id)
 		changed = true
 	}
@@ -453,6 +406,33 @@ func (a *Adapter) refresh(ctx context.Context, j *job) {
 	if done {
 		return
 	}
+	status, files, why, ok := a.where(ctx, promptID, created, videoExt)
+	if !ok {
+		return
+	}
+	var file *output
+	if len(files) > 0 {
+		file = &files[0]
+	}
+	a.mu.Lock()
+	j.Status, j.File, j.Error = status, file, why
+	inputs := j.Inputs
+	if j.ended() {
+		j.Finished = time.Now()
+		j.Inputs = nil
+		a.save()
+	}
+	a.mu.Unlock()
+	if status == "completed" || status == "failed" {
+		a.removeInputs(inputs)
+		a.cfg.Log.Info("job ended", "id", j.ID, "status", status)
+	}
+}
+
+// where asks ComfyUI about a queued prompt: its status (queued, in_progress,
+// completed or failed), the output files with the extensions in ext, and why
+// it failed. ok is false when ComfyUI cannot say right now.
+func (a *Adapter) where(ctx context.Context, promptID string, created time.Time, ext map[string]string) (status string, files []output, why string, ok bool) {
 	var hist map[string]struct {
 		Outputs map[string]map[string]json.RawMessage `json:"outputs"`
 		Status  struct {
@@ -461,73 +441,81 @@ func (a *Adapter) refresh(ctx context.Context, j *job) {
 		} `json:"status"`
 	}
 	if _, err := a.comfy(ctx, http.MethodGet, "/history/"+url.PathEscape(promptID), nil, &hist); err != nil {
-		return // ComfyUI busy or restarting; report the last known status
+		return "", nil, "", false // ComfyUI busy or restarting; report the last known status
 	}
-	status, file, why := "", (*output)(nil), ""
-	if h, ok := hist[promptID]; ok {
-		status, why = "failed", "ComfyUI reported an error"
-		if h.Status.StatusStr != "error" {
-			if file = findVideo(h.Outputs); file != nil {
-				status, why = "completed", ""
-			} else if !h.Status.Completed {
-				status, why = "in_progress", ""
-			} else {
-				why = "the workflow saved no video file"
-			}
+	if h, found := hist[promptID]; found {
+		if h.Status.StatusStr == "error" {
+			return "failed", nil, "ComfyUI reported an error", true
 		}
-	} else {
-		var q struct {
-			Running []json.RawMessage `json:"queue_running"`
-			Pending []json.RawMessage `json:"queue_pending"`
+		if files = findFiles(h.Outputs, ext); len(files) > 0 {
+			return "completed", files, "", true
 		}
-		if _, err := a.comfy(ctx, http.MethodGet, "/queue", nil, &q); err != nil {
-			return
+		if !h.Status.Completed {
+			return "in_progress", nil, "", true
 		}
-		switch {
-		case inQueue(q.Running, promptID):
-			status = "in_progress"
-		case inQueue(q.Pending, promptID):
-			status = "queued"
-		case time.Since(created) > time.Minute:
-			status, why = "failed", "ComfyUI no longer knows this job (restarted or queue cleared)"
-		default:
-			return
-		}
+		return "failed", nil, "the workflow saved no output file of the right kind", true
 	}
-	a.mu.Lock()
-	j.Status, j.File, j.Error = status, file, why
-	if j.ended() {
-		j.Finished = time.Now()
-		a.save()
+	var q struct {
+		Running []json.RawMessage `json:"queue_running"`
+		Pending []json.RawMessage `json:"queue_pending"`
 	}
-	a.mu.Unlock()
-	if status == "completed" || status == "failed" {
-		a.cfg.Log.Info("job ended", "id", j.ID, "status", status)
+	if _, err := a.comfy(ctx, http.MethodGet, "/queue", nil, &q); err != nil {
+		return "", nil, "", false
 	}
+	switch {
+	case inQueue(q.Running, promptID):
+		return "in_progress", nil, "", true
+	case inQueue(q.Pending, promptID):
+		return "queued", nil, "", true
+	case time.Since(created) > time.Minute:
+		return "failed", nil, "ComfyUI no longer knows this job (restarted or queue cleared)", true
+	}
+	return "", nil, "", false
 }
 
-// findVideo returns the first video file among a prompt's outputs.
-func findVideo(outputs map[string]map[string]json.RawMessage) *output {
+// findFiles returns the output files whose extension is in ext, in node order.
+func findFiles(outputs map[string]map[string]json.RawMessage, ext map[string]string) []output {
 	keys := make([]string, 0, len(outputs))
 	for k := range outputs {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
+	var found []output
 	for _, k := range keys {
-		for _, list := range outputs[k] {
+		lists := make([]string, 0, len(outputs[k]))
+		for name := range outputs[k] {
+			lists = append(lists, name)
+		}
+		slices.Sort(lists)
+		for _, name := range lists {
 			var files []output
-			if json.Unmarshal(list, &files) != nil {
+			if json.Unmarshal(outputs[k][name], &files) != nil {
 				continue
 			}
 			for _, f := range files {
-				if videoExt[strings.ToLower(path.Ext(f.Filename))] != "" {
-					f := f
-					return &f
+				if ext[strings.ToLower(path.Ext(f.Filename))] != "" && f.Type == "output" {
+					found = append(found, f)
 				}
 			}
 		}
 	}
-	return nil
+	return found
+}
+
+// deleteOutput removes a finished file from ComfyUI's output folder, when
+// OutputDir is set. Clips and images are the client's content: they do not
+// outlive their job.
+func (a *Adapter) deleteOutput(f *output) {
+	if a.cfg.OutputDir == "" || f == nil || f.Type != "output" {
+		return
+	}
+	root, _ := filepath.Abs(a.cfg.OutputDir)
+	p, _ := filepath.Abs(filepath.Join(root, f.Subfolder, f.Filename))
+	if rel, err := filepath.Rel(root, p); err == nil && !strings.HasPrefix(rel, "..") {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			a.cfg.Log.Warn("delete output", "err", err)
+		}
+	}
 }
 
 func inQueue(items []json.RawMessage, promptID string) bool {
@@ -598,6 +586,10 @@ func (a *Adapter) comfy(ctx context.Context, method, p string, body []byte, out 
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode, fmt.Errorf("%s %s: %s", method, p, resp.Status)
+	}
+	if out == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+		return resp.StatusCode, nil
 	}
 	return resp.StatusCode, json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(out)
 }

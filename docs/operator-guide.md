@@ -18,9 +18,16 @@ an adapter if your video engine needs one, and test the node locally.
     meter every request).
   - For video models (`"modality": "video"` in the manifest, priced with
     `price.per_video_second`): the OpenAI-style job API `POST /v1/videos`,
-    `GET /v1/videos/{id}` and `GET /v1/videos/{id}/content`. Keep finished
-    clips for at least an hour. See the protocol spec, section Video. If your
+    `GET /v1/videos/{id}` and `GET /v1/videos/{id}/content`, and optionally
+    `GET /v1/videos` (list), `DELETE /v1/videos/{id}` and
+    `POST /v1/videos/{id}/remix`. Keep finished clips for at least an hour.
+    Reference images arrive inline as `data:` URLs; extra fields your model
+    takes go in the manifest's `params`. See the protocol spec, sections Video,
+    Model parameters and Images. If your
     model runs in ComfyUI, use [`podtorrent-comfy-video`](comfyui-video.md).
+  - For image models (`"modality": "image"`, priced with `price.per_image`):
+    `POST /v1/images/generations` and `POST /v1/images/edits`, answered in
+    one response with `data[].b64_json`.
     If your engine has another API, put a small adapter in front of it;
     prompt 2 in [agent-prompts.md](agent-prompts.md) has your coding agent
     write one.

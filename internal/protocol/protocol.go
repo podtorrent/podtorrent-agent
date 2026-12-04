@@ -43,7 +43,8 @@ type Receipt struct {
 	CompletionTokens *int     `json:"completion_tokens"`
 	CachedTokens     *int     `json:"cached_tokens"`
 	VideoSeconds     *float64 `json:"video_seconds,omitempty"` // video jobs only
-	Size             string   `json:"size,omitempty"`          // video jobs only
+	Images           *int     `json:"images,omitempty"`        // image requests only: how many were made
+	Size             string   `json:"size,omitempty"`          // video jobs and image requests only
 	TS               int64    `json:"ts"`
 	Tier             string   `json:"tier,omitempty"`
 	CostUSD          *float64 `json:"cost_usd,omitempty"`
@@ -56,7 +57,7 @@ func (r Receipt) SameCounts(o Receipt) bool {
 	eqf := func(a, b *float64) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
 	return r.ID == o.ID && r.Node == o.Node && r.Model == o.Model && r.Status == o.Status &&
 		eq(r.PromptTokens, o.PromptTokens) && eq(r.CompletionTokens, o.CompletionTokens) && eq(r.CachedTokens, o.CachedTokens) &&
-		eqf(r.VideoSeconds, o.VideoSeconds)
+		eqf(r.VideoSeconds, o.VideoSeconds) && eq(r.Images, o.Images)
 }
 
 type Manifest struct {
@@ -79,7 +80,15 @@ type Model struct {
 	CachedPrompts      []CachedPrompt `json:"cached_prompts,omitempty"`
 	Price              *Price         `json:"price,omitempty"` // overrides the node-wide price
 	PowerWatts         float64        `json:"power_watts,omitempty"`
-	Modality           string         `json:"modality,omitempty"` // "text" (default) or "video"
+	Modality           string         `json:"modality,omitempty"` // "text" (default), "video" or "image"
+	// Reference inputs the model accepts besides the prompt: "image" (a first
+	// frame or reference image, or the image to edit) and "mask". Empty means
+	// none; a request that sends one the model does not list is refused.
+	Inputs []string `json:"inputs,omitempty"`
+	// Extra request fields the model accepts, beyond the OpenAI ones for its
+	// modality. A request field that is neither is refused with a 400 by the
+	// network; an engine may still be stricter.
+	Params []Param `json:"params,omitempty"`
 	// Set when the engine serves the model as the head of a layer-split pipeline.
 	Pipeline *Pipeline `json:"pipeline,omitempty"`
 }
@@ -107,6 +116,19 @@ type CachedPrompt struct {
 	Tokens int    `json:"tokens,omitempty"`
 }
 
+// Param declares one extra request field a model accepts (spec: "Model
+// parameters"). Type is "string", "integer", "number" or "boolean". Min and
+// Max bound numbers; Enum lists the allowed strings. Default is informational.
+type Param struct {
+	Name     string          `json:"name"`
+	Type     string          `json:"type"`
+	Min      *float64        `json:"min,omitempty"`
+	Max      *float64        `json:"max,omitempty"`
+	Enum     []string        `json:"enum,omitempty"`
+	Default  json.RawMessage `json:"default,omitempty"`
+	Required bool            `json:"required,omitempty"`
+}
+
 type Speed struct {
 	SingleTPS float64 `json:"single_tps,omitempty"`
 	BatchTPS  float64 `json:"batch_tps,omitempty"`
@@ -117,6 +139,7 @@ type Price struct {
 	PerMtokOut      float64 `json:"per_mtok_out"`
 	PerMtokInCached float64 `json:"per_mtok_in_cached,omitempty"`
 	PerVideoSecond  float64 `json:"per_video_second,omitempty"` // video models
+	PerImage        float64 `json:"per_image,omitempty"`        // image models
 	Batch           *Price  `json:"batch,omitempty"`            // batch-tier price
 }
 
@@ -130,21 +153,82 @@ func (m *Manifest) TotalSlots() int {
 }
 
 // Allowed reports whether the network may ask a node to call method path on
-// its engine (spec: the request table).
+// its engine (spec: the request table). A path may carry a query string of
+// plain name=value pairs, as in OpenAI's list and content-variant requests.
 func Allowed(method, path string) bool {
+	p, q, hasQ := strings.Cut(path, "?")
+	if hasQ && !validQuery(q) {
+		return false
+	}
 	switch method {
 	case "POST":
-		return path == "/v1/chat/completions" || path == "/v1/videos"
+		if hasQ {
+			return false
+		}
+		switch p {
+		case "/v1/chat/completions", "/v1/videos", "/v1/images/generations", "/v1/images/edits":
+			return true
+		}
+		id, ok := remixID(p)
+		return ok && validJobID(id)
 	case "GET":
-		id, rest, _ := strings.Cut(strings.TrimPrefix(path, "/v1/videos/"), "/")
-		return strings.HasPrefix(path, "/v1/videos/") && validJobID(id) && (rest == "" || rest == "content")
+		if p == "/v1/videos" {
+			return true
+		}
+		if !strings.HasPrefix(p, "/v1/videos/") {
+			return false
+		}
+		id, rest, _ := strings.Cut(strings.TrimPrefix(p, "/v1/videos/"), "/")
+		return validJobID(id) && (rest == "" || rest == "content") && (rest == "content" || !hasQ)
+	case "DELETE":
+		id, rest, _ := strings.Cut(strings.TrimPrefix(p, "/v1/videos/"), "/")
+		return !hasQ && strings.HasPrefix(p, "/v1/videos/") && validJobID(id) && rest == ""
 	}
 	return false
 }
 
-// VideoJobID returns the job id in a video status or content path, or "".
+// remixID returns the source job id of a POST /v1/videos/{id}/remix path.
+func remixID(p string) (string, bool) {
+	id, rest, ok := strings.Cut(strings.TrimPrefix(p, "/v1/videos/"), "/")
+	return id, ok && strings.HasPrefix(p, "/v1/videos/") && rest == "remix"
+}
+
+func validQuery(q string) bool {
+	if len(q) > 256 {
+		return false
+	}
+	for _, c := range q {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && !strings.ContainsRune("_-.=&", c) {
+			return false
+		}
+	}
+	return true
+}
+
+// StartsVideoJob reports whether the request creates a video job (and so
+// holds its slot until the job ends): a new video or a remix.
+func StartsVideoJob(method, path string) bool {
+	if method != "POST" {
+		return false
+	}
+	if path == "/v1/videos" {
+		return true
+	}
+	_, ok := remixID(path)
+	return ok
+}
+
+// IsImage reports whether the request is an image generation or edit: answered
+// in one response, billed per image.
+func IsImage(method, path string) bool {
+	return method == "POST" && (path == "/v1/images/generations" || path == "/v1/images/edits")
+}
+
+// VideoJobID returns the job id in a video status, content, delete or remix
+// path, or "".
 func VideoJobID(path string) string {
-	id, _, _ := strings.Cut(strings.TrimPrefix(path, "/v1/videos/"), "/")
+	p, _, _ := strings.Cut(path, "?")
+	id, _, _ := strings.Cut(strings.TrimPrefix(p, "/v1/videos/"), "/")
 	return id
 }
 

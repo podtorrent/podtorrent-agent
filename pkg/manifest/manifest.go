@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/podtorrent/podtorrent-agent/internal/protocol"
 )
@@ -20,6 +21,7 @@ type (
 	Speed        = protocol.Speed
 	CachedPrompt = protocol.CachedPrompt
 	Pipeline     = protocol.Pipeline
+	Param        = protocol.Param
 	Hop          = protocol.Hop
 )
 
@@ -117,9 +119,15 @@ func Validate(m Manifest) []Problem {
 		if mod.PowerWatts < 0 {
 			add(f+".power_watts", "must not be negative")
 		}
-		if mod.Modality != "" && mod.Modality != "text" && mod.Modality != "video" {
-			add(f+".modality", "must be text or video, not %q", mod.Modality)
+		if mod.Modality != "" && mod.Modality != "text" && mod.Modality != "video" && mod.Modality != "image" {
+			add(f+".modality", "must be text, video or image, not %q", mod.Modality)
 		}
+		for j, in := range mod.Inputs {
+			if in != "image" && in != "mask" {
+				add(fmt.Sprintf("%s.inputs[%d]", f, j), "must be image or mask, not %q", in)
+			}
+		}
+		checkParams(add, f+".params", mod.Params)
 		if mod.Speed != nil && (mod.Speed.SingleTPS < 0 || mod.Speed.BatchTPS < 0) {
 			add(f+".speed", "must not be negative")
 		}
@@ -162,8 +170,45 @@ func checkPrice(add func(string, string, ...any), field string, p *Price) {
 	if p == nil {
 		return
 	}
-	if p.PerMtokIn < 0 || p.PerMtokOut < 0 || p.PerMtokInCached < 0 || p.PerVideoSecond < 0 {
+	if p.PerMtokIn < 0 || p.PerMtokOut < 0 || p.PerMtokInCached < 0 || p.PerVideoSecond < 0 || p.PerImage < 0 {
 		add(field, "prices must not be negative")
 	}
 	checkPrice(add, field+".batch", p.Batch)
+}
+
+// reservedParams are request fields the network and engines already define;
+// a model cannot redeclare them as extra parameters.
+var reservedParams = map[string]bool{"model": true, "prompt": true, "seconds": true, "size": true, "quality": true,
+	"n": true, "input_reference": true, "image": true, "mask": true, "response_format": true, "output_format": true,
+	"user": true, "seed": true, "width": true, "height": true, "frames": true, "fps": true, "podtorrent": true}
+
+func checkParams(add func(string, string, ...any), field string, params []protocol.Param) {
+	seen := map[string]bool{}
+	for i, p := range params {
+		f := fmt.Sprintf("%s[%d]", field, i)
+		switch {
+		case p.Name == "" || strings.ToLower(p.Name) != p.Name || strings.ContainsAny(p.Name, " .{}\"/"):
+			add(f+".name", "must be a lowercase field name, like \"seed\"")
+		case reservedParams[p.Name]:
+			add(f+".name", "%q is a standard field and need not be declared", p.Name)
+		case seen[p.Name]:
+			add(f+".name", "%q is listed twice", p.Name)
+		}
+		seen[p.Name] = true
+		switch p.Type {
+		case "string", "boolean":
+			if p.Min != nil || p.Max != nil {
+				add(f, "min and max apply to numbers only")
+			}
+		case "integer", "number":
+			if len(p.Enum) > 0 {
+				add(f+".enum", "applies to strings only")
+			}
+			if p.Min != nil && p.Max != nil && *p.Min > *p.Max {
+				add(f, "min must not exceed max")
+			}
+		default:
+			add(f+".type", "must be string, integer, number or boolean, not %q", p.Type)
+		}
+	}
 }

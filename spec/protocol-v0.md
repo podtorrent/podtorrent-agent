@@ -131,10 +131,19 @@ Without `encoding`, `data` is UTF-8 text as above.
 | --- | --- | --- | --- |
 | `POST` | `/v1/chat/completions` | OpenAI chat request | held until `response_end` |
 | `POST` | `/v1/videos` | video job (see Video) | held until the job ends |
+| `POST` | `/v1/videos/{id}/remix` | remix job (see Video) | held until the job ends |
+| `GET` | `/v1/videos` | none | none |
 | `GET` | `/v1/videos/{id}` | none | none |
 | `GET` | `/v1/videos/{id}/content` | none | none |
+| `DELETE` | `/v1/videos/{id}` | none | none |
+| `POST` | `/v1/images/generations` | image request (see Images) | held until `response_end` |
+| `POST` | `/v1/images/edits` | image request (see Images) | held until `response_end` |
 
-`{id}` is the engine's job id. The node forwards `body` unchanged. The network never sends more concurrent
+`{id}` is the engine's job id. The node forwards `body` unchanged. A `path` may
+end in a query string of plain `name=value` pairs joined by `&` (letters,
+digits, `_`, `-`, `.`), as in `GET /v1/videos?limit=10` and
+`GET /v1/videos/{id}/content?variant=thumbnail`; a node refuses any other
+query. `DELETE` and `GET` requests take no slot. The network never sends more concurrent
 requests than the node's free slots, and a node may refuse extras with
 `response_error`.
 
@@ -184,9 +193,12 @@ Sent in `hello`. Extra fields are allowed and ignored.
 | `models[].interactive_reserve` | Slots that batch work may not use, kept free for interactive requests. |
 | `power_watts` | Optional, declared by the operator: typical power draw in watts while serving at full load. Node-wide, or per model in `models[].power_watts`. Used for tokens per watt on the operator dashboard; not used for routing. |
 | `models[].cached_prompts` | Openings of the conversation the engine keeps processed (see below). |
-| `models[].modality` | `text` (default) or `video`. Video models get only the video requests; text models only chat. |
+| `models[].modality` | `text` (default), `video` or `image`. Video models get only the video requests, image models only the image requests, text models only chat. |
+| `models[].inputs` | Optional. Reference inputs the model accepts besides the prompt: `image` (a first frame or reference image for video; the picture to edit for images) and `mask` (image edits). A request that sends an input the model does not list is refused by the network with a 400. Default none. |
+| `models[].params` | Optional. Extra request fields the model accepts beyond the OpenAI ones (see Model parameters). |
 | `models[].pipeline` | Optional. The engine serves this model as the head of a layer-split pipeline (see below). |
 | `per_video_second` | In `price` (node-wide or per model, and in `batch`): USD per second of generated video. Used for `video` models instead of the token prices, which may then be omitted. |
+| `per_image` | In `price` (same places): USD per generated image. Used for `image` models instead of the token prices, which may then be omitted. |
 
 - `models[].id` is matched exactly against the client's `model`.
 - `slots` is the most concurrent requests the node accepts for that model.
@@ -249,6 +261,99 @@ usually `video/mp4`, sent as base64 chunks).
   The network compares `video_seconds` too, and prices it at
   `per_video_second`.
 
+## Model parameters
+
+OpenAI's video and image requests carry a fixed set of fields. Models take
+more (a seed, a negative prompt, a guidance scale, frame rate, …), and they
+differ from model to model. A node declares what its model takes in
+`models[].params`:
+
+```json
+"params": [
+  { "name": "negative_prompt", "type": "string", "default": "" },
+  { "name": "guidance", "type": "number", "min": 1, "max": 20, "default": 7 },
+  { "name": "style", "type": "string", "enum": ["film", "anime"], "required": true }
+]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | The request field: lowercase letters, digits and `_`. Not one of the standard fields below. |
+| `type` | `string`, `integer`, `number` or `boolean`. |
+| `min`, `max` | Optional bounds for `integer` and `number`. |
+| `enum` | Optional allowed values for `string`. |
+| `default` | Used when the request omits the field. Informational for the network, binding for the engine. |
+| `required` | The request must set it. |
+
+- **Standard fields** need no declaration. Video: `model`, `prompt`, `seconds`,
+  `size`, `quality`, `seed`, `input_reference`, `user`. Images: `model`,
+  `prompt`, `n`, `size`, `quality`, `seed`, `response_format`, `output_format`,
+  `user`, `image`, `mask`. The network adds `podtorrent` options itself and
+  removes them before it sends the request.
+- The network passes declared fields to the node unchanged, after checking
+  their type, bounds and `enum`. A field that is neither standard nor declared
+  gets a 400 from the network that names it. A node never silently drops a
+  field, and an engine that gets one it does not know also answers 400 with
+  its name.
+- `seed` is a whole number from 0 to 2^53. `quality` picks a quality mode the
+  node offers, `auto` meaning its default.
+
+### Reference images
+
+Reference images and masks are sent inline in the JSON body as `data:` URLs
+with base64 data (`data:image/png;base64,…`), as a string or as OpenAI's
+`{"image_url": "data:…"}` object. PNG, JPEG and WebP are allowed, 20 MB each
+at most (the whole request must fit one 32 MB frame). A node **never fetches a
+URL**: the network turns `http(s)` URLs, and multipart uploads, into `data:`
+URLs before it sends the request. Nodes delete reference images when the job
+or request ends.
+
+## Images
+
+An image request is answered in one response, as with chat. The network sends
+`POST /v1/images/generations` with a body such as
+
+```json
+{ "model": "example/image-1", "prompt": "…", "n": 2, "size": "1024x1024", "seed": 7 }
+```
+
+or `POST /v1/images/edits` with `image` (one image or a list of up to four) and
+optionally `mask`, in the form described under Reference images. The engine
+answers
+
+```json
+{ "created": 1761400000, "data": [ { "b64_json": "…" }, { "b64_json": "…" } ], "size": "1024x1024" }
+```
+
+Nodes return `b64_json` only (a `response_format` of `url` is refused) and PNG
+(`output_format` other than `png` is refused). `n` defaults to 1.
+
+- The request holds its slot until `response_end`, as chat does.
+- After `response_end` the node sends its `receipt`, with `status`, token
+  counts `null`, and, when the status is 200, `images` (the request's `n`) and
+  `size`. The network compares `images` and prices it at `per_image`.
+
+### Video requests
+
+`POST /v1/videos` takes the standard video fields and the model's declared
+params. `input_reference` (a first frame, in the form described under
+Reference images) is accepted by models that list `image` in `inputs`. The
+other video requests follow OpenAI's:
+
+- `GET /v1/videos` lists the node's jobs: `limit` (1 to 100, default 20),
+  `after` (a job id) and `order` (`asc` or `desc`, default `desc`), answered as
+  `{ "object": "list", "data": […], "has_more": false }`. The network shows a
+  client only its own jobs.
+- `DELETE /v1/videos/{id}` stops the job if it is still running, deletes its
+  clip, and answers `{ "id": …, "object": "video.deleted", "deleted": true }`.
+  A node whose engine no longer knows a job ends it as `failed` at once,
+  freeing its slot.
+- `POST /v1/videos/{id}/remix` starts a new job from a finished one, with a new
+  `prompt`; the network adds the job's `model` to the body. Engines that cannot
+  do this answer 501.
+- `GET /v1/videos/{id}/content` may carry `?variant=thumbnail` or
+  `?variant=spritesheet`; engines without those answer 404.
+
 ## Cached prompts
 
 A cached prompt is a fixed opening of a conversation: the first *k* messages
@@ -287,10 +392,11 @@ receipts agree. Receipts hold counts only, never prompt or response content.
   | `status` | Engine HTTP status. |
   | `prompt_tokens`, `completion_tokens`, `cached_tokens` | From the engine's `usage` (`prompt_tokens_details.cached_tokens`), or `null` if it reported none. |
   | `video_seconds`, `size` | Video jobs only (see Video); absent otherwise. |
+  | `images`, `size` | Image requests only (see Images); absent otherwise. |
   | `ts` | Unix milliseconds when the response ended. Informational. |
 
 - The network compares `id`, `node`, `model`, `status`, the three token
-  counts and `video_seconds` with its own reading of the response. It replies with its own
+  counts, `video_seconds` and `images` with its own reading of the response. It replies with its own
   receipt: the same fields with its own values, plus `tier` and `cost_usd`
   (at the node's manifest price; `null` for error statuses or missing
   counts), and `node_sig`, the node's signature it accepted (or `null`).

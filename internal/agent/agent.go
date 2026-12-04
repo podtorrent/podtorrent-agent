@@ -259,8 +259,8 @@ func (a *Agent) Serve(ctx context.Context, conn *websocket.Conn, peer string) er
 		}
 		switch m.Type {
 		case "request":
-			if m.Method == http.MethodGet {
-				// Video job status or content: no slot.
+			if m.Method == http.MethodGet || m.Method == http.MethodDelete {
+				// Video job status, content, list or delete: no slot.
 				go a.forward(ctx, m, welcome.Node, "", send)
 				continue
 			}
@@ -298,6 +298,21 @@ func (a *Agent) Serve(ctx context.Context, conn *websocket.Conn, peer string) er
 			return fmt.Errorf("network: %s", m.Message)
 		}
 	}
+}
+
+// imageRequest reads how many images and which size an image request asked
+// for: n defaults to 1, as in OpenAI's API.
+func imageRequest(body []byte) (n int, size string) {
+	var req struct {
+		N    *int   `json:"n"`
+		Size string `json:"size"`
+	}
+	_ = json.Unmarshal(body, &req)
+	n = 1
+	if req.N != nil && *req.N > 0 {
+		n = *req.N
+	}
+	return n, req.Size
 }
 
 func requestModel(body []byte) string {
@@ -387,7 +402,8 @@ func (a *Agent) forward(ctx context.Context, m protocol.Message, node, model str
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	binary := strings.HasSuffix(m.Path, "/content")
+	urlPath, _, _ := strings.Cut(m.Path, "?")
+	binary := strings.HasSuffix(urlPath, "/content")
 	resp, err := a.cfg.HTTPClient.Do(req)
 	if err != nil {
 		fail(errors.New("engine unreachable"))
@@ -435,14 +451,26 @@ func (a *Agent) forward(ctx context.Context, m protocol.Message, node, model str
 			return
 		}
 	}
-	video := m.Method == http.MethodPost && m.Path == "/v1/videos"
+	video := protocol.StartsVideoJob(m.Method, m.Path)
 	if video && resp.StatusCode < 400 {
 		job = parseJob(tail.b).ID
 	}
-	if send(protocol.Message{Type: "response_end", ID: m.ID}) == nil && m.Path == "/v1/chat/completions" {
-		p, c, cached := tail.counts()
-		_ = send(a.receipts.sign(protocol.Receipt{ID: m.ID, Node: node, Model: model, Status: resp.StatusCode,
-			PromptTokens: p, CompletionTokens: c, CachedTokens: cached, TS: time.Now().UnixMilli()}))
+	if send(protocol.Message{Type: "response_end", ID: m.ID}) == nil {
+		switch {
+		case m.Path == "/v1/chat/completions":
+			p, c, cached := tail.counts()
+			_ = send(a.receipts.sign(protocol.Receipt{ID: m.ID, Node: node, Model: model, Status: resp.StatusCode,
+				PromptTokens: p, CompletionTokens: c, CachedTokens: cached, TS: time.Now().UnixMilli()}))
+		case protocol.IsImage(m.Method, m.Path):
+			// One receipt per image request, counting the images asked for
+			// when the engine answered 200.
+			rc := protocol.Receipt{ID: m.ID, Node: node, Model: model, Status: resp.StatusCode, TS: time.Now().UnixMilli()}
+			if resp.StatusCode == http.StatusOK {
+				n, size := imageRequest(m.Body)
+				rc.Images, rc.Size = &n, size
+			}
+			_ = send(a.receipts.sign(rc))
+		}
 	}
 	if resp.StatusCode >= 400 {
 		return "engine_error", ""
@@ -500,6 +528,11 @@ func (a *Agent) jobStatus(ctx context.Context, job string) (videoJob, error) {
 		return videoJob{}, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// The engine forgot the job (it was deleted, or expired): it will
+		// never finish, so end it rather than hold the slot for hours.
+		return videoJob{ID: job, Status: "failed"}, nil
+	}
 	if resp.StatusCode != http.StatusOK {
 		return videoJob{}, fmt.Errorf("job status: %s", resp.Status)
 	}
