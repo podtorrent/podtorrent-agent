@@ -73,3 +73,36 @@ func TestValidatePipeline(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateImageAndParams(t *testing.T) {
+	lo, hi := 1.0, 50.0
+	ok := Manifest{Node: "example-node-01", Models: []Model{{
+		ID: "example/video-1", Slots: 1, Modality: "video", Inputs: []string{"image"},
+		Price: &Price{PerVideoSecond: 0.05},
+		Params: []Param{
+			{Name: "steps", Type: "integer", Min: &lo, Max: &hi},
+			{Name: "negative_prompt", Type: "string"},
+			{Name: "style", Type: "string", Enum: []string{"film", "anime"}},
+		}}, {ID: "example/image-1", Slots: 1, Modality: "image", Price: &Price{PerImage: 0.02}}}}
+	if ps := Validate(ok); len(ps) != 0 {
+		t.Fatalf("valid manifest: %v", ps)
+	}
+	bad := Manifest{Node: "example-node-01", Models: []Model{{
+		ID: "a", Slots: 1, Inputs: []string{"audio"}, Price: &Price{PerImage: -1},
+		Params: []Param{
+			{Name: "size", Type: "string"},
+			{Name: "Steps", Type: "integer"},
+			{Name: "x", Type: "float"},
+			{Name: "y", Type: "integer", Enum: []string{"a"}},
+			{Name: "x", Type: "string", Min: &lo},
+		}}}}
+	var fields []string
+	for _, p := range Validate(bad) {
+		fields = append(fields, p.Field)
+	}
+	want := []string{"models[0].inputs[0]", "models[0].params[0].name", "models[0].params[1].name",
+		"models[0].params[2].type", "models[0].params[3].enum", "models[0].params[4].name", "models[0].params[4]", "models[0].price"}
+	if !reflect.DeepEqual(fields, want) {
+		t.Fatalf("problems in %v, want %v", fields, want)
+	}
+}

@@ -1,10 +1,12 @@
 // Package mockengine is a tiny OpenAI-compatible engine for tests. It echoes
 // the last user message back, word by word, with or without streaming, and
 // runs fake video jobs (POST /v1/videos) that finish after ten token delays
-// and whose content is VideoBytesPerSecond bytes of filler per second.
+// and whose content is VideoBytesPerSecond bytes of filler per second. It also
+// answers image requests with a tiny PNG per image.
 package mockengine
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +19,9 @@ import (
 
 // VideoBytesPerSecond is the size of a mock clip per second of video.
 const VideoBytesPerSecond = 64 << 10
+
+// mockPNG is a 1x1 PNG, what the mock engine returns for every image.
+var mockPNG, _ = base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
 
 type videoJob struct {
 	id, model, seconds, size string
@@ -109,6 +114,38 @@ func Handler(models []string, delay time.Duration) http.Handler {
 		}
 		_, _ = w.Write(clip)
 	})
+	mux.HandleFunc("DELETE /v1/videos/{id}", func(w http.ResponseWriter, r *http.Request) {
+		j := job(w, r)
+		if j == nil {
+			return
+		}
+		jobsMu.Lock()
+		delete(jobs, j.id)
+		jobsMu.Unlock()
+		writeJSON(w, map[string]any{"id": j.id, "object": "video.deleted", "deleted": true})
+	})
+	image := func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			N      *int   `json:"n"`
+			Prompt string `json:"prompt"`
+			Size   string `json:"size"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Prompt == "" {
+			http.Error(w, `{"error":{"message":"prompt is required"}}`, http.StatusBadRequest)
+			return
+		}
+		n := 1
+		if req.N != nil {
+			n = *req.N
+		}
+		data := []map[string]string{}
+		for i := 0; i < n; i++ {
+			data = append(data, map[string]string{"b64_json": base64.StdEncoding.EncodeToString(mockPNG)})
+		}
+		writeJSON(w, map[string]any{"created": time.Now().Unix(), "data": data, "size": req.Size})
+	}
+	mux.HandleFunc("POST /v1/images/generations", image)
+	mux.HandleFunc("POST /v1/images/edits", image)
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
 		data := []map[string]string{}
 		for _, m := range models {

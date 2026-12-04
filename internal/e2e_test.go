@@ -194,6 +194,84 @@ func TestVideoJob(t *testing.T) {
 	}
 }
 
+// An image request is answered in one response, and the node sends a receipt
+// that counts its images. A video job deleted on the engine frees its slot.
+func TestImageRequestAndDelete(t *testing.T) {
+	const img, vid = "mock/image-1", "mock/video-1"
+	engine := httptest.NewServer(mockengine.Handler([]string{img, vid}, 5*time.Millisecond))
+	defer engine.Close()
+	mn := mocknet.New("node-token", "client-key")
+	net := httptest.NewServer(mn.Handler())
+	defer net.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	a := agent.New(agent.Config{
+		NetworkURL: "ws" + strings.TrimPrefix(net.URL, "http") + "/v0/node/connect",
+		Token:      "node-token", EngineURL: engine.URL, JobPoll: 10 * time.Millisecond,
+		Manifest: protocol.Manifest{Node: "media-node", Models: []protocol.Model{
+			{ID: img, Slots: 1, Modality: "image", Price: &protocol.Price{PerImage: 0.02}},
+			{ID: vid, Slots: 1, Modality: "video", Price: &protocol.Price{PerVideoSecond: 0.05}}}},
+	})
+	go func() { _ = a.Run(ctx) }()
+	call := func(method, path, body string) (int, []byte) {
+		req, _ := http.NewRequest(method, net.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer client-key")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	var code int
+	var b []byte
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if code, b = call("POST", "/v1/images/generations", `{"model":"`+img+`","prompt":"a red square","n":3,"size":"1024x1024"}`); code == 200 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("image request: %d %s", code, b)
+		}
+	}
+	var out struct {
+		Data []struct {
+			B64 string `json:"b64_json"`
+		}
+	}
+	if json.Unmarshal(b, &out) != nil || len(out.Data) != 3 || out.Data[0].B64 == "" {
+		t.Fatalf("image response: %s", b)
+	}
+	for deadline := time.Now().Add(2 * time.Second); !strings.Contains(metrics(a), `podtorrent_agent_network_receipts_total{result="matched"} 1`); {
+		if time.Now().After(deadline) {
+			t.Fatalf("no image receipt; metrics:\n%s", metrics(a))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Delete a running video job: the engine forgets it, the agent ends it and frees the slot.
+	submit := `{"model":"` + vid + `","prompt":"x","seconds":"4"}`
+	var job struct{ ID string }
+	code, b = call("POST", "/v1/videos", submit)
+	if code != 200 || json.Unmarshal(b, &job) != nil || job.ID == "" {
+		t.Fatalf("submit: %d %s", code, b)
+	}
+	if code, _ = call("POST", "/v1/videos", submit); code == 200 {
+		t.Fatal("second job accepted while the only slot is held")
+	}
+	if code, b = call("DELETE", "/v1/videos/"+job.ID, ""); code != 200 || !strings.Contains(string(b), `"deleted":true`) {
+		t.Fatalf("delete: %d %s", code, b)
+	}
+	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if code, _ = call("POST", "/v1/videos", submit); code == 200 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("slot not freed after the job was deleted")
+		}
+	}
+}
+
 func TestAllowed(t *testing.T) {
 	for _, c := range []struct {
 		method, path string

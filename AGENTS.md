@@ -41,7 +41,7 @@ Go 1.24+ is required (`go.mod`). Run `gofmt -w` on changed files.
 - Never log prompt or response content. In the agent, never open a listener
   except in inbound mode (`-listen`), read files other than the manifest and
   TLS files, or call any engine path other than
-  `POST /v1/chat/completions`, `GET /v1/models` and the video job paths in
+  `POST /v1/chat/completions`, `GET /v1/models` and the video and image paths in
   the spec (`protocol.Allowed`), plus, with `-engine-kind exo` only,
   `GET /state/instances` and `GET /state/runners` (never `/state` itself,
   which holds prompts). The one exception is `pkg/selftest`, which

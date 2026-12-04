@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/podtorrent/podtorrent-agent/internal/comfyvideo"
+	"github.com/podtorrent/podtorrent-agent/internal/protocol"
 )
 
 func main() {
@@ -32,6 +33,10 @@ func main() {
 	maxQueued := flag.Int("max-queued", 4, "unfinished jobs allowed beyond the one rendering; more get 429")
 	state := flag.String("state", "comfy-video-jobs.json", "file that keeps jobs across restarts (no prompts); empty to keep them in memory only")
 	outputDir := flag.String("output-dir", "", "ComfyUI's output folder; if set, clips are deleted from it after -keep")
+	inputDir := flag.String("input-dir", "", "ComfyUI's input folder; if set, reference images are deleted from it when their job ends")
+	modality := flag.String("modality", "video", "video (serves /v1/videos) or image (serves /v1/images/generations and /v1/images/edits)")
+	paramsFile := flag.String("params", "", "JSON file listing extra request fields the model accepts, in the manifest's models[].params format; each fills a {{name}} placeholder")
+	maxImages := flag.Int("max-images", 4, "image modality: most images in one request")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -58,7 +63,18 @@ func main() {
 		log.Error("-model is required")
 		os.Exit(1)
 	}
-	a, err := comfyvideo.New(comfyvideo.Config{ComfyURL: *comfy, Workflows: workflows, DefaultMode: *defMode, Model: *model,
+	var params []protocol.Param
+	if *paramsFile != "" {
+		b, err := os.ReadFile(*paramsFile)
+		if err == nil {
+			err = json.Unmarshal(b, &params)
+		}
+		if err != nil {
+			log.Error("read -params", "err", err)
+			os.Exit(1)
+		}
+	}
+	a, err := comfyvideo.New(comfyvideo.Config{Modality: *modality, Params: params, InputDir: *inputDir, MaxImages: *maxImages, ComfyURL: *comfy, Workflows: workflows, DefaultMode: *defMode, Model: *model,
 		Sizes: strings.Split(*sizes, ","), MinSecs: *minSecs, MaxSecs: *maxSecs, DefSecs: *defSecs, FPS: *fps,
 		FrameMultiple: *frameMultiple, FrameOffset: *frameOffset, Keep: *keep, MaxQueued: *maxQueued, StatePath: *state, OutputDir: *outputDir, Log: log})
 	if err != nil {
@@ -70,7 +86,7 @@ func main() {
 			a.Prune()
 		}
 	}()
-	log.Info("serving video job API", "listen", *listen, "comfy", *comfy, "model", *model, "quality", a.Modes())
+	log.Info("serving "+*modality+" API", "listen", *listen, "comfy", *comfy, "model", *model, "quality", a.Modes())
 	srv := &http.Server{Addr: *listen, Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.ListenAndServe(); err != nil {
 		log.Error("listen", "err", err)

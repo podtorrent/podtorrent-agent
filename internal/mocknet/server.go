@@ -59,6 +59,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/videos", s.chat)
 	mux.HandleFunc("GET /v1/videos/{id}", s.video)
 	mux.HandleFunc("GET /v1/videos/{id}/content", s.video)
+	mux.HandleFunc("DELETE /v1/videos/{id}", s.video)
+	mux.HandleFunc("POST /v1/images/generations", s.chat)
+	mux.HandleFunc("POST /v1/images/edits", s.chat)
 	return mux
 }
 
@@ -228,7 +231,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	s.relay(w, r, n, protocol.Message{Method: http.MethodPost, Path: r.URL.Path, Body: body}, job)
 }
 
-// video serves a video job's status or content from the node that runs it.
+// video serves a video job's status, content or deletion from the node that runs it.
 func (s *Server) video(w http.ResponseWriter, r *http.Request) {
 	if bearer(r) != s.APIKey {
 		openAIError(w, http.StatusUnauthorized, "invalid API key")
@@ -244,7 +247,7 @@ func (s *Server) video(w http.ResponseWriter, r *http.Request) {
 		openAIError(w, http.StatusNotFound, "no such video")
 		return
 	}
-	s.relay(w, r, n, protocol.Message{Method: http.MethodGet, Path: r.URL.Path}, nil)
+	s.relay(w, r, n, protocol.Message{Method: r.Method, Path: r.URL.Path}, nil)
 }
 
 // relay sends req to node n and writes the response to w (and to capture, if set).

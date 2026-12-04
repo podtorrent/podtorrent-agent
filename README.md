@@ -41,7 +41,7 @@ That's all it does. It doesn't download models, touch your GPU or need root.
 | --- | --- |
 | An engine already serving the OpenAI API (vLLM, SGLang, TensorRT-LLM, llama.cpp server, Ollama, LM Studio, …) on a server, a workstation or a whole cluster | **This agent.** One agent per engine, as many as you run. |
 | Several Macs running [exo](https://github.com/exo-explore/exo) | **This agent**, with `-engine-kind exo`. The whole cluster joins as one node. [Guide](docs/exo.md). |
-| A video model running in ComfyUI | **This agent** plus `podtorrent-comfy-video`, included. [Guide](docs/comfyui-video.md). |
+| A video or image model running in ComfyUI | **This agent** plus `podtorrent-comfy-video`, included. [Guide](docs/comfyui-video.md). |
 | A Mac, gaming PC, AMD Ryzen AI Max box or Jetson, and nothing set up yet | **[The PodTorrent app](https://github.com/podtorrent/podtorrent-desktop).** It downloads a model, runs it and connects it for you (it uses this agent inside). |
 
 ## Quick start
@@ -172,7 +172,7 @@ The agent is built so a careful operator, or a security team, can say yes to it 
 | --- | --- |
 | **No open ports** | It makes one outbound TLS connection (port 443). Nothing listens unless you choose inbound mode. |
 | **Least privilege** | One ~6 MB static binary, or a distroless non-root container. No GPU, no host disk, no root, no shell. |
-| **It can only do three things** | Call your engine's `POST /v1/chat/completions`, `GET /v1/models` and, for video models, the video job API (with exo, also its two model-status endpoints, never the one that holds prompts). Nothing else on your engine, nothing else on your network. |
+| **It can only do a few things** | Call your engine's `POST /v1/chat/completions`, `GET /v1/models` and, for video and image models, the video job API and `POST /v1/images/generations` and `/edits` (with exo, also its two model-status endpoints, never the one that holds prompts). Nothing else on your engine, nothing else on your network. |
 | **Reads one file** | Your manifest (plus TLS files in inbound mode). It never downloads models or code. |
 | **Logs no content** | Prompts and answers are never logged, only request ids and errors. |
 | **Signed receipts** | Each request is signed by your node and countersigned by the network (Ed25519), recording token counts only. |
@@ -215,7 +215,7 @@ More in the [operator guide](docs/operator-guide.md#troubleshooting).
 | Path | What's there |
 | --- | --- |
 | `cmd/podtorrent-agent` | The agent |
-| `cmd/podtorrent-comfy-video` | Video job API in front of ComfyUI |
+| `cmd/podtorrent-comfy-video` | Video job and image APIs in front of ComfyUI |
 | `cmd/podtorrent-conformance` | Protocol checks for any node |
 | `cmd/mock-engine`, `cmd/mock-network` | Fakes for local testing |
 | `internal/agent` | The link, slots and forwarding: most of the logic |
