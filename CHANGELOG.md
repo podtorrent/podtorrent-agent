@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+## 0.7.0 (2026-12-05)
+
+- Video and image APIs follow OpenAI's, with the fields models actually
+  take. Protocol changes are additive (see `spec/protocol-v0.md`: "Model
+  parameters", "Reference images", "Images", "Video requests"); nodes and
+  networks that don't know them keep working.
+- Manifest: optional `models[].inputs` (`image`, `mask`) and
+  `models[].params` (extra request fields a model accepts, with type,
+  bounds, enum and default), `modality: image` and `price.per_image`.
+  **Upgrade the agent before adding these fields**: an older agent drops
+  them.
+- New requests the agent forwards: `POST /v1/images/generations` and
+  `/v1/images/edits` (receipts count `images`), `GET /v1/videos` (list),
+  `DELETE /v1/videos/{id}`, `POST /v1/videos/{id}/remix`, and plain
+  `name=value` queries such as `?variant=thumbnail`.
+- A video job the engine no longer knows (deleted or expired) now ends as
+  failed at once and frees its slot, instead of holding it for hours.
+- `podtorrent-comfy-video`: reference images and masks (`{{image}}`,
+  `{{mask}}`, inline `data:` URLs only, deleted after the job with
+  `-input-dir`), extra parameters (`-params`, `{{name}}` placeholders),
+  a client's `seed`, image models (`-modality image`), video list and
+  delete. Request fields nobody declared now get a 400 that names them
+  instead of being dropped. `<mode>-image` workflows serve requests that
+  carry an image.
+- `pkg/manifest`: `Param` type and validation (additive).
+
 ## 0.6.0 (2026-11-21)
 
 - Breaking for Go importers: the module path and container image moved to
