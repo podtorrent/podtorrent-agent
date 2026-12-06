@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.7.1 (2026-12-06)
+
+- A video job that the engine never finishes now holds its slot for at most
+  5 minutes (was 6 hours). On timeout the agent cancels the job on the
+  engine (`DELETE /v1/videos/{id}`), reports it failed and frees the slot, so
+  a hung render no longer makes the node look busy. Configurable with
+  `agent.Config.MaxJobTime`.
+
 ## 0.7.0 (2026-12-05)
 
 - Video and image APIs follow OpenAI's, with the fields models actually

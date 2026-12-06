@@ -24,7 +24,7 @@ import (
 	"github.com/podtorrent/podtorrent-agent/internal/protocol"
 )
 
-const Name = "podtorrent-agent/0.7.0"
+const Name = "podtorrent-agent/0.7.1"
 
 type Config struct {
 	NetworkURL string // ws(s)://host/v0/node/connect
@@ -34,6 +34,7 @@ type Config struct {
 	Log        *slog.Logger
 	HTTPClient *http.Client
 	JobPoll    time.Duration // how often to check a video job on the engine; default 2 s
+	MaxJobTime time.Duration // longest a video job may hold its slot before it is cancelled; default 5 min
 	Engine     string        // "" for any OpenAI-compatible engine, or EngineExo
 	EnginePoll time.Duration // exo: how often to read which models are loaded; default 5 s
 	FirstEvent time.Duration // exo: longest wait for a stream's first event; default 60 s
@@ -64,6 +65,9 @@ func New(cfg Config) *Agent {
 		cfg.HTTPClient = &http.Client{}
 	}
 	cfg.EngineURL = strings.TrimRight(cfg.EngineURL, "/")
+	if cfg.MaxJobTime <= 0 {
+		cfg.MaxJobTime = maxJobTime
+	}
 	if cfg.JobPoll <= 0 {
 		cfg.JobPoll = 2 * time.Second
 	}
@@ -488,14 +492,22 @@ func (a *Agent) watchJob(id, job, model string) {
 		a.release(model)
 		a.sendCurrent(a.statusMessage())
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), maxJobTime)
+	ctx, cancel := context.WithTimeout(context.Background(), a.cfg.MaxJobTime)
 	defer cancel()
 	t := time.NewTicker(a.cfg.JobPoll)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			a.cfg.Log.Warn("video job timed out", "id", id)
+			// A hung engine job would hold the slot and make the node look busy
+			// to everyone else: cancel it on the engine and report it failed.
+			a.cfg.Log.Warn("video job timed out; cancelling", "id", id)
+			a.cancelJob(job)
+			a.mu.Lock()
+			node := a.node
+			a.mu.Unlock()
+			a.sendCurrent(a.receipts.sign(protocol.Receipt{ID: id, Node: node, Model: model, Status: http.StatusInternalServerError,
+				TS: time.Now().UnixMilli()}))
 			return
 		case <-t.C:
 		}
@@ -516,7 +528,22 @@ func (a *Agent) watchJob(id, job, model string) {
 	}
 }
 
-const maxJobTime = 6 * time.Hour
+// cancelJob asks the engine to stop and forget a video job (best effort).
+func (a *Agent) cancelJob(job string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, a.cfg.EngineURL+"/v1/videos/"+job, nil)
+	if err != nil {
+		return
+	}
+	if resp, err := a.cfg.HTTPClient.Do(req); err == nil {
+		resp.Body.Close()
+	}
+}
+
+// maxJobTime is the default for Config.MaxJobTime: a 5 s clip renders in about
+// 2 to 3 minutes, so 5 minutes means the engine is hung.
+const maxJobTime = 5 * time.Minute
 
 func (a *Agent) jobStatus(ctx context.Context, job string) (videoJob, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.cfg.EngineURL+"/v1/videos/"+job, nil)
