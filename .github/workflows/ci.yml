@@ -12,6 +12,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Skills index is up to date
+        run: python3 scripts/skills-index.py --check
       - run: make build
       - run: make test
       - uses: golangci/golangci-lint-action@v8
