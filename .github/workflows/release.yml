@@ -28,6 +28,10 @@ jobs:
             GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
               -o dist/podtorrent-comfy-video-${GITHUB_REF_NAME}-$os-$arch$ext ./cmd/podtorrent-comfy-video
           done
+          # the migration skill for this tag, if there is one
+          if [ -f "skills/migrate-${GITHUB_REF_NAME}/SKILL.md" ]; then
+            cp "skills/migrate-${GITHUB_REF_NAME}/SKILL.md" "dist/migrate-${GITHUB_REF_NAME}.SKILL.md"
+          fi
           cd dist && sha256sum * > SHA256SUMS
       - name: GitHub release
         env:
