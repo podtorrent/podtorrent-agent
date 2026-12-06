@@ -16,6 +16,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make test
+      - name: Skills index is up to date
+        run: python3 scripts/skills-index.py --check
       - name: Build
         run: |
           mkdir dist
