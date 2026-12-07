@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "latest": "v0.7.0",
+  "latest": "v0.7.1",
   "skills": [
     {
       "id": "migrate-v0.7.0",
@@ -10,6 +10,15 @@
       "summary": "Upgrades an existing PodTorrent node (podtorrent-agent, and podtorrent-comfy-video if used) to v0.7.0 and, where the node's models need it, declares reference images, extra request parameters and image models in manifest.json.",
       "path": "skills/migrate-v0.7.0/SKILL.md",
       "url": "https://raw.githubusercontent.com/podtorrent/podtorrent-agent/main/skills/migrate-v0.7.0/SKILL.md"
+    },
+    {
+      "id": "migrate-v0.7.1",
+      "kind": "migrate",
+      "from": "v0.7.0",
+      "to": "v0.7.1",
+      "summary": "Upgrades an existing PodTorrent node (podtorrent-agent, and podtorrent-comfy-video if used) to v0.7.1, which cancels a video job the engine never finishes after 5 minutes instead of holding its slot for 6 hours.",
+      "path": "skills/migrate-v0.7.1/SKILL.md",
+      "url": "https://raw.githubusercontent.com/podtorrent/podtorrent-agent/main/skills/migrate-v0.7.1/SKILL.md"
     }
   ]
 }

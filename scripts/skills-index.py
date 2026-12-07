@@ -12,7 +12,7 @@ import json, re, sys, pathlib
 ROOT = pathlib.Path(__file__).resolve().parent.parent / "skills"
 REPO = "podtorrent/podtorrent-agent"
 # Skills added after their tag was cut: served from main, not the tag.
-FROM_MAIN = {"v0.7.0"}
+FROM_MAIN = {"v0.7.0", "v0.7.1"}
 # The first skill has no earlier one in the folder.
 FIRST_FROM = "v0.6.0"
 
@@ -62,8 +62,8 @@ skill for the next one. Several versions behind: do them in order.
 | --- | --- | --- | --- |
 {rows}
 
-Links by version (v0.7.0 is served from `main` because its tag predates the
-skills folder; later versions are pinned to their tag):
+Links by version (v0.7.0 and v0.7.1 are served from `main` because their skills
+were added after the tag; later versions are pinned to their tag):
 
 - `https://podtorrent.com/migrate/`: this list
 - `https://podtorrent.com/migrate/vX.Y.Z`: the skill that migrates to that version
