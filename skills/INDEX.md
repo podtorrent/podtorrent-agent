@@ -9,10 +9,11 @@ skill for the next one. Several versions behind: do them in order.
 
 | To | From | Skill | What it does |
 | --- | --- | --- | --- |
+| v0.7.1 | v0.7.0 | [migrate-v0.7.1](migrate-v0.7.1/SKILL.md) | Upgrades an existing PodTorrent node (podtorrent-agent, and podtorrent-comfy-video if used) to v0.7.1, which cancels a video job the engine never finishes after 5 minutes instead of holding its slot for 6 hours. |
 | v0.7.0 | v0.6.0 | [migrate-v0.7.0](migrate-v0.7.0/SKILL.md) | Upgrades an existing PodTorrent node (podtorrent-agent, and podtorrent-comfy-video if used) to v0.7.0 and, where the node's models need it, declares reference images, extra request parameters and image models in manifest.json. |
 
-Links by version (v0.7.0 is served from `main` because its tag predates the
-skills folder; later versions are pinned to their tag):
+Links by version (v0.7.0 and v0.7.1 are served from `main` because their skills
+were added after the tag; later versions are pinned to their tag):
 
 - `https://podtorrent.com/migrate/`: this list
 - `https://podtorrent.com/migrate/vX.Y.Z`: the skill that migrates to that version
