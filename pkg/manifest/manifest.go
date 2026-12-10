@@ -23,6 +23,7 @@ type (
 	Pipeline     = protocol.Pipeline
 	Param        = protocol.Param
 	Hop          = protocol.Hop
+	Lora         = protocol.Lora
 )
 
 // Load reads a manifest file. It fails if the file is not valid JSON or has
@@ -133,6 +134,20 @@ func Validate(m Manifest) []Problem {
 		}
 		checkPrice(add, f+".price", mod.Price)
 		checkPipeline(add, f+".pipeline", mod.Pipeline)
+		if mod.Lora != nil {
+			if mod.Modality != "image" && mod.Modality != "video" {
+				add(f+".lora", "is for image and video models; set modality")
+			}
+			if err := mod.Lora.Check(); err != nil {
+				add(f+".lora", "%v", err)
+			}
+			checkPrice(add, f+".lora.price_extra", mod.Lora.PriceExtra)
+			for j, p := range mod.Params {
+				if p.Name == "loras" { // a standard field of models that take LoRAs
+					add(fmt.Sprintf("%s.params[%d].name", f, j), "loras is a standard field of a model with lora")
+				}
+			}
+		}
 		for j, cp := range mod.CachedPrompts {
 			g := fmt.Sprintf("%s.cached_prompts[%d]", f, j)
 			if cp.Name == "" {

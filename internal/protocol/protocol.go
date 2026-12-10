@@ -4,6 +4,8 @@ package protocol
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -30,6 +32,14 @@ type Message struct {
 	ReceiptKey  string            `json:"receipt_key,omitempty"` // base64 Ed25519 public key (hello, welcome)
 	Receipt     string            `json:"receipt,omitempty"`     // serialised Receipt; Sig signs these bytes
 	Sig         string            `json:"sig,omitempty"`
+	// LoRAs (spec: "LoRAs"). SHA256, Size, URL and Expires are in lora_put,
+	// lora_drop, lora_ready and lora_error; Loras is in status; LoraHosts is in welcome.
+	SHA256    string   `json:"sha256,omitempty"`
+	Size      int64    `json:"size,omitempty"`
+	URL       string   `json:"url,omitempty"`
+	Expires   int64    `json:"expires,omitempty"` // Unix seconds
+	Loras     []string `json:"loras,omitempty"`
+	LoraHosts []string `json:"lora_hosts,omitempty"`
 }
 
 // Receipt is one side's account of a finished request (spec: "Receipts").
@@ -44,6 +54,7 @@ type Receipt struct {
 	CachedTokens     *int     `json:"cached_tokens"`
 	VideoSeconds     *float64 `json:"video_seconds,omitempty"` // video jobs only
 	Images           *int     `json:"images,omitempty"`        // image requests only: how many were made
+	Loras            *int     `json:"loras,omitempty"`         // requests that used LoRAs: how many
 	Size             string   `json:"size,omitempty"`          // video jobs and image requests only
 	TS               int64    `json:"ts"`
 	Tier             string   `json:"tier,omitempty"`
@@ -57,7 +68,9 @@ func (r Receipt) SameCounts(o Receipt) bool {
 	eqf := func(a, b *float64) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
 	return r.ID == o.ID && r.Node == o.Node && r.Model == o.Model && r.Status == o.Status &&
 		eq(r.PromptTokens, o.PromptTokens) && eq(r.CompletionTokens, o.CompletionTokens) && eq(r.CachedTokens, o.CachedTokens) &&
-		eqf(r.VideoSeconds, o.VideoSeconds) && eq(r.Images, o.Images)
+		eqf(r.VideoSeconds, o.VideoSeconds) && eq(r.Images, o.Images) &&
+		// Compared only when both sides say: a network that does not know LoRAs sends none.
+		(r.Loras == nil || o.Loras == nil || *r.Loras == *o.Loras)
 }
 
 type Manifest struct {
@@ -91,6 +104,48 @@ type Model struct {
 	Params []Param `json:"params,omitempty"`
 	// Set when the engine serves the model as the head of a layer-split pipeline.
 	Pipeline *Pipeline `json:"pipeline,omitempty"`
+	// Set when the model takes LoRAs that clients upload (spec: "LoRAs").
+	Lora *Lora `json:"lora,omitempty"`
+}
+
+// Lora is a model's offer to apply uploaded LoRAs (spec: "LoRAs").
+type Lora struct {
+	Base       string `json:"base"`                  // base model family label, 1 to 64 characters
+	Slots      int    `json:"slots"`                 // most LoRAs one request may use, 1 to 4
+	MaxBytes   int64  `json:"max_bytes"`             // largest file accepted
+	CacheBytes int64  `json:"cache_bytes"`           // disk kept for LoRAs, node-wide
+	PriceExtra *Price `json:"price_extra,omitempty"` // added to the unit price when a request uses a LoRA
+}
+
+// MaxLoraSlots is the most LoRAs one request may use.
+const MaxLoraSlots = 4
+
+// Check reports what is wrong with a model's LoRA offer, or nil.
+func (l *Lora) Check() error {
+	switch {
+	case l.Base == "" || len(l.Base) > 64:
+		return errors.New("lora.base must be 1 to 64 characters")
+	case l.Slots < 1 || l.Slots > MaxLoraSlots:
+		return fmt.Errorf("lora.slots must be from 1 to %d", MaxLoraSlots)
+	case l.MaxBytes <= 0:
+		return errors.New("lora.max_bytes must be greater than 0")
+	case l.CacheBytes < l.MaxBytes:
+		return errors.New("lora.cache_bytes must be at least lora.max_bytes")
+	}
+	return nil
+}
+
+// ValidSHA256 reports whether s is 64 lowercase hex digits.
+func ValidSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // Pipeline describes a model served across several machines by layer range

@@ -83,6 +83,7 @@ Every value is a claim the network will check against measured behaviour.
 | `models[].interactive_reserve` | no | Slots batch work may not take, kept for interactive requests. |
 | `models[].cached_prompts` | no | Conversation openings your engine keeps processed: `[{ "name", "sha256", "tokens" }]`. See [Cached prompts](#cached-prompts). |
 | `models[].price` | no | Overrides `price` for this model. |
+| `models[].lora` | no | Image and video models only: accept LoRAs that clients upload, `{ "base", "slots", "max_bytes", "cache_bytes", "price_extra" }`. Needs the ComfyUI adapter set up for it: see [Client-uploaded LoRAs](comfyui-video.md#client-uploaded-loras). |
 | `tiers` | no | Work you accept: `["interactive", "batch"]` (default both). |
 | `price.per_mtok_in`, `price.per_mtok_out` | no | Your price per million input and output tokens, in USD. |
 | `price.per_mtok_in_cached` | no | Price for input tokens served from your cache (default `per_mtok_in`). |
@@ -228,5 +229,7 @@ Check that the stream ends with a chunk containing `usage`, then `data: [DONE]`.
 
 ## Privacy
 
-Your node sees the prompts and answers it serves. The agent itself logs no
+Your node sees the prompts and answers it serves, and, if you accept
+[client-uploaded LoRAs](comfyui-video.md#client-uploaded-loras), the LoRA files
+for as long as it holds them. The agent itself logs no
 prompt or answer content, only request ids and errors.

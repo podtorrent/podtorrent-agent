@@ -6,9 +6,12 @@
 package mockengine
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -146,6 +149,48 @@ func Handler(models []string, delay time.Duration) http.Handler {
 	}
 	mux.HandleFunc("POST /v1/images/generations", image)
 	mux.HandleFunc("POST /v1/images/edits", image)
+	// LoRAs kept in memory (spec: "Engine requests"): enough for tests and for
+	// operators trying the LoRA flow against the mock network.
+	var (
+		lorasMu sync.Mutex
+		loras   = map[string]int{}
+	)
+	mux.HandleFunc("GET /v1/loras", func(w http.ResponseWriter, r *http.Request) {
+		lorasMu.Lock()
+		defer lorasMu.Unlock()
+		data := []map[string]any{}
+		for sha, n := range loras {
+			data = append(data, map[string]any{"sha256": sha, "size": n})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	})
+	mux.HandleFunc("PUT /v1/loras/{sha256}", func(w http.ResponseWriter, r *http.Request) {
+		sha := r.PathValue("sha256")
+		lorasMu.Lock()
+		_, held := loras[sha]
+		lorasMu.Unlock()
+		if held {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		h := sha256.New()
+		n, err := io.Copy(h, r.Body)
+		if err != nil || n != r.ContentLength || hex.EncodeToString(h.Sum(nil)) != sha {
+			http.Error(w, "sha256 does not match the file", http.StatusBadRequest)
+			return
+		}
+		lorasMu.Lock()
+		loras[sha] = int(n)
+		lorasMu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+	})
+	mux.HandleFunc("DELETE /v1/loras/{sha256}", func(w http.ResponseWriter, r *http.Request) {
+		lorasMu.Lock()
+		delete(loras, r.PathValue("sha256"))
+		lorasMu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /v1/models", func(w http.ResponseWriter, r *http.Request) {
 		data := []map[string]string{}
 		for _, m := range models {

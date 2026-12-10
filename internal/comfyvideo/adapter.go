@@ -68,6 +68,17 @@ type Config struct {
 	ImageTimeout  time.Duration // longest an image request waits for ComfyUI; default 10 minutes
 	HTTPClient    *http.Client
 	Log           *slog.Logger
+	// LoRAs uploaded by clients (spec: "LoRAs"). LoraSlots is how many one
+	// request may use (0 turns the feature off); the workflow needs a loader
+	// for each, filled by {{lora1}}, {{lora1_scale}}, ... LoraDir is ComfyUI's
+	// models/loras folder, where uploads are kept as pt-<sha256>.safetensors.
+	// MaxLoraBytes is the largest upload accepted; default 2 GiB.
+	LoraDir      string
+	LoraSlots    int
+	MaxLoraBytes int64
+	// LoraStripPrefix, if set, is removed from every tensor name of an uploaded
+	// LoRA whose names all start with it (see stripKeyPrefix). Empty: stored as sent.
+	LoraStripPrefix string
 }
 
 // job is what the adapter keeps per job: never the prompt text.
@@ -83,6 +94,7 @@ type job struct {
 	Finished time.Time `json:"finished,omitzero"`
 	File     *output   `json:"file,omitempty"`
 	Inputs   []string  `json:"inputs,omitempty"` // names of uploaded reference images in ComfyUI's input folder
+	Loras    []string  `json:"loras,omitempty"`  // sha256 of the uploaded LoRAs the job uses
 	Error    string    `json:"error,omitempty"`
 }
 
@@ -99,6 +111,9 @@ type Adapter struct {
 	mu     sync.Mutex
 	jobs   map[string]*job
 	active int // image requests being answered
+	// imgLoras counts the image requests being answered per LoRA, so a delete
+	// waits for them. Guarded by mu.
+	imgLoras map[string]int
 }
 
 // New checks the workflows, loads saved jobs, and returns an adapter.
@@ -124,6 +139,12 @@ func New(cfg Config) (*Adapter, error) {
 		if err := checkWorkflow(wf); err != nil {
 			return nil, fmt.Errorf("workflow %q: %w", mode, err)
 		}
+	}
+	if err := checkLoraConfig(cfg); err != nil {
+		return nil, err
+	}
+	if cfg.MaxLoraBytes <= 0 {
+		cfg.MaxLoraBytes = 2 << 30
 	}
 	if cfg.DefaultMode == "" && len(cfg.Workflows) == 1 {
 		for mode := range cfg.Workflows {
@@ -166,7 +187,10 @@ func New(cfg Config) (*Adapter, error) {
 		cfg.MaxQueued = 4
 	}
 	cfg.ComfyURL = strings.TrimRight(cfg.ComfyURL, "/")
-	a := &Adapter{cfg: cfg, jobs: map[string]*job{}}
+	a := &Adapter{cfg: cfg, jobs: map[string]*job{}, imgLoras: map[string]int{}}
+	if err := a.initLoras(); err != nil {
+		return nil, err
+	}
 	if cfg.StatePath != "" {
 		b, err := os.ReadFile(cfg.StatePath)
 		if err == nil {
@@ -221,6 +245,7 @@ func (a *Adapter) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"object": "list",
 			"data": []map[string]string{{"id": a.cfg.Model, "object": "model", "owned_by": "comfyui"}}})
 	})
+	a.loraRoutes(mux)
 	if a.cfg.Modality == "image" {
 		mux.HandleFunc("POST /v1/images/generations", a.images(false))
 		mux.HandleFunc("POST /v1/images/edits", a.images(true))

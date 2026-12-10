@@ -29,6 +29,7 @@ type request struct {
 	seed  int64
 	vals  map[string]any      // placeholder values, except uploaded images
 	refs  map[string]refImage // placeholder name ("image", "image2", "mask") to image
+	loras []loraRef
 	wfRaw json.RawMessage
 }
 
@@ -54,10 +55,7 @@ func (a *Adapter) parse(r *http.Request, k kind) (*request, int, error) {
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&body); err != nil || body == nil {
 		return badRequest("body must be JSON")
 	}
-	std := videoFields
-	if k != kindVideo {
-		std = imageFields
-	}
+	std := a.std(k)
 	str := func(name string) (string, bool, error) {
 		raw, ok := body[name]
 		if !ok || string(raw) == "null" {
@@ -87,6 +85,10 @@ func (a *Adapter) parse(r *http.Request, k kind) (*request, int, error) {
 		return badRequest("%v", err)
 	}
 	q := &request{vals: vals, refs: map[string]refImage{}, n: 1}
+	if q.loras, err = a.parseLoras(body["loras"]); err != nil {
+		return badRequest("%v", err)
+	}
+	a.fillLoras(q.vals, q.loras)
 
 	// Size: "auto" (OpenAI's) and no size both mean the first allowed one.
 	size, _, err := str("size")
@@ -297,7 +299,7 @@ func (a *Adapter) submit(w http.ResponseWriter, r *http.Request) {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)
 	j := &job{ID: "video_" + hex.EncodeToString(b), PromptID: promptID, Model: a.cfg.Model, Seconds: q.secs, Size: q.size,
-		Mode: q.mode, Created: time.Now(), Status: "queued", Inputs: inputs}
+		Mode: q.mode, Created: time.Now(), Status: "queued", Inputs: inputs, Loras: shas(q.loras)}
 	a.mu.Lock()
 	a.prune()
 	a.jobs[j.ID] = j
@@ -430,7 +432,9 @@ func (a *Adapter) images(edit bool) http.HandlerFunc {
 		a.mu.Lock()
 		a.active++
 		a.mu.Unlock()
+		releaseLoras := a.holdImageLoras(q.loras)
 		defer func() {
+			releaseLoras()
 			a.mu.Lock()
 			a.active--
 			a.mu.Unlock()

@@ -31,6 +31,10 @@ type Server struct {
 	// Receipts counts node receipts whose signature checked out.
 	Receipts atomic.Int64
 
+	// LoraHosts is sent in welcome: hosts, besides this server's own, that
+	// nodes may download LoRAs from.
+	LoraHosts []string
+
 	key   ed25519.PrivateKey
 	mu    sync.Mutex
 	nodes map[*node]bool
@@ -41,7 +45,9 @@ type Server struct {
 type node struct {
 	conn     *websocket.Conn
 	manifest protocol.Manifest
-	free     map[string]int // free slots per model, guarded by Server.mu
+	free     map[string]int                   // free slots per model, guarded by Server.mu
+	loras    []string                         // LoRAs the node listed in its last status, guarded by Server.mu
+	loraAns  map[string]chan protocol.Message // lora_ready / lora_error waiting, by sha256; guarded by mu
 	mu       sync.Mutex
 	pending  map[string]chan protocol.Message
 }
@@ -87,9 +93,10 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		_ = wsjson.Write(ctx, conn, protocol.Message{Type: "error", Message: "expected hello with manifest"})
 		return
 	}
-	n := &node{conn: conn, manifest: *hello.Manifest, pending: map[string]chan protocol.Message{}}
+	n := &node{conn: conn, manifest: *hello.Manifest, pending: map[string]chan protocol.Message{},
+		loraAns: map[string]chan protocol.Message{}}
 	if err := wsjson.Write(ctx, conn, protocol.Message{Type: "welcome", Protocol: protocol.Int(protocol.Version), Node: n.manifest.Node,
-		ReceiptKey: base64.StdEncoding.EncodeToString(s.key.Public().(ed25519.PublicKey))}); err != nil {
+		ReceiptKey: base64.StdEncoding.EncodeToString(s.key.Public().(ed25519.PublicKey)), LoraHosts: s.LoraHosts}); err != nil {
 		return
 	}
 	s.mu.Lock()
@@ -123,7 +130,18 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		case "status":
 			s.mu.Lock()
 			n.free = m.FreeByModel
+			n.loras = m.Loras
 			s.mu.Unlock()
+		case "lora_ready", "lora_error":
+			n.mu.Lock()
+			ch := n.loraAns[m.SHA256]
+			n.mu.Unlock()
+			if ch != nil {
+				select {
+				case ch <- m:
+				default:
+				}
+			}
 		case "receipt":
 			if reply, ok := s.receipt(hello.ReceiptKey, m); ok {
 				_ = wsjson.Write(ctx, conn, reply)
@@ -306,4 +324,63 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request, n *node, req prot
 			}
 		}
 	}
+}
+
+// firstNode returns a connected node, or nil.
+func (s *Server) firstNode() *node {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for n := range s.nodes {
+		return n
+	}
+	return nil
+}
+
+// PutLora sends lora_put to a connected node and waits for its answer. It
+// returns nil on lora_ready, else the node's lora_error message.
+func (s *Server) PutLora(ctx context.Context, sha string, size int64, url string, expires int64) error {
+	n := s.firstNode()
+	if n == nil {
+		return fmt.Errorf("no node connected")
+	}
+	ch := make(chan protocol.Message, 1)
+	n.mu.Lock()
+	n.loraAns[sha] = ch
+	n.mu.Unlock()
+	defer func() {
+		n.mu.Lock()
+		delete(n.loraAns, sha)
+		n.mu.Unlock()
+	}()
+	if err := wsjson.Write(ctx, n.conn, protocol.Message{Type: "lora_put", SHA256: sha, Size: size, URL: url, Expires: expires}); err != nil {
+		return err
+	}
+	select {
+	case m := <-ch:
+		if m.Type == "lora_error" {
+			return fmt.Errorf("%s", m.Message)
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// DropLora sends lora_drop to a connected node.
+func (s *Server) DropLora(ctx context.Context, sha string) error {
+	n := s.firstNode()
+	if n == nil {
+		return fmt.Errorf("no node connected")
+	}
+	return wsjson.Write(ctx, n.conn, protocol.Message{Type: "lora_drop", SHA256: sha})
+}
+
+// NodeLoras returns the LoRAs the first connected node listed in its last status.
+func (s *Server) NodeLoras() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for n := range s.nodes {
+		return append([]string(nil), n.loras...)
+	}
+	return nil
 }
