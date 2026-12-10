@@ -38,12 +38,16 @@ type Config struct {
 	Engine     string        // "" for any OpenAI-compatible engine, or EngineExo
 	EnginePoll time.Duration // exo: how often to read which models are loaded; default 5 s
 	FirstEvent time.Duration // exo: longest wait for a stream's first event; default 60 s
+	// LoraClient downloads LoRAs (spec: "LoRAs"). Default: a client that dials
+	// only public addresses. Tests set their own.
+	LoraClient *http.Client
 }
 
 type Agent struct {
 	cfg      Config
 	Metrics  *Metrics
 	receipts *receipts
+	loras    *loraStore
 
 	mu         sync.Mutex
 	inFlight   map[string]context.CancelFunc
@@ -77,7 +81,7 @@ func New(cfg Config) *Agent {
 	if cfg.FirstEvent <= 0 {
 		cfg.FirstEvent = time.Minute
 	}
-	return &Agent{cfg: cfg, Metrics: NewMetrics(), receipts: newReceipts(), inFlight: map[string]context.CancelFunc{},
+	return &Agent{cfg: cfg, Metrics: NewMetrics(), receipts: newReceipts(), loras: newLoraStore(), inFlight: map[string]context.CancelFunc{},
 		manifest: cfg.Manifest, busy: map[string]int{}, notify: map[chan struct{}]bool{}}
 }
 
@@ -199,6 +203,7 @@ func (a *Agent) Serve(ctx context.Context, conn *websocket.Conn, peer string) er
 		return fmt.Errorf("expected welcome, got %q: %s", welcome.Type, welcome.Message)
 	}
 	a.receipts.setNetworkKey(welcome.ReceiptKey)
+	loraHosts := a.loraHosts(welcome.LoraHosts)
 	a.cfg.Log.Info("connected", "node", welcome.Node, "network", peer)
 	a.Metrics.connected(true)
 	defer a.Metrics.connected(false)
@@ -207,8 +212,7 @@ func (a *Agent) Serve(ctx context.Context, conn *websocket.Conn, peer string) er
 	sendStatus := func() {
 		statusMu.Lock()
 		defer statusMu.Unlock()
-		total, byModel := a.free()
-		_ = send(protocol.Message{Type: "status", FreeSlots: protocol.Int(total), FreeByModel: byModel})
+		_ = send(a.statusMessage())
 	}
 	// Watch for manifest changes before the first status, and resend if one
 	// landed since hello, so no change is lost in between.
@@ -229,6 +233,10 @@ func (a *Agent) Serve(ctx context.Context, conn *websocket.Conn, peer string) er
 	gen := a.gen
 	a.mu.Unlock()
 	sendStatus()
+	go func() { // a slow engine must not hold up the first requests
+		a.syncLoras(ctx)
+		sendStatus()
+	}()
 	defer func() {
 		a.mu.Lock()
 		delete(a.notify, changed)
@@ -269,7 +277,15 @@ func (a *Agent) Serve(ctx context.Context, conn *websocket.Conn, peer string) er
 				continue
 			}
 			model := requestModel(m.Body)
+			releaseLoras, loras, err := a.loraRequest(model, m)
+			if err != nil {
+				a.Metrics.request(model, "refused")
+				_ = send(protocol.Message{Type: "response_error", ID: m.ID, Message: err.Error()})
+				sendStatus() // the network counted a slot for it; tell it the truth
+				continue
+			}
 			if err := a.acquire(model); err != nil {
+				releaseLoras()
 				a.Metrics.request(model, "refused")
 				_ = send(protocol.Message{Type: "response_error", ID: m.ID, Message: err.Error()})
 				continue
@@ -279,13 +295,18 @@ func (a *Agent) Serve(ctx context.Context, conn *websocket.Conn, peer string) er
 				outcome, job := a.forward(ctx, m, welcome.Node, model, send)
 				a.Metrics.request(model, outcome)
 				if job != "" {
-					// The video job keeps its slot until the engine finishes it.
-					go a.watchJob(m.ID, job, model)
+					// The video job keeps its slot, and its LoRAs, until the engine finishes it.
+					go a.watchJob(m.ID, job, model, loras, releaseLoras)
 					return
 				}
+				releaseLoras()
 				a.release(model)
 				sendStatus()
 			}()
+		case "lora_put":
+			go a.loraPut(ctx, m, loraHosts, send)
+		case "lora_drop":
+			go a.loraDrop(m.SHA256)
 		case "cancel":
 			a.mu.Lock()
 			if c := a.inFlight[m.ID]; c != nil {
@@ -472,6 +493,9 @@ func (a *Agent) forward(ctx context.Context, m protocol.Message, node, model str
 			if resp.StatusCode == http.StatusOK {
 				n, size := imageRequest(m.Body)
 				rc.Images, rc.Size = &n, size
+				if l := loraCount(m.Body); l > 0 {
+					rc.Loras = &l
+				}
 			}
 			_ = send(a.receipts.sign(rc))
 		}
@@ -487,8 +511,9 @@ func (a *Agent) forward(ctx context.Context, m protocol.Message, node, model str
 
 // watchJob checks a video job on the engine until it ends, then frees its
 // slot and sends the receipt for request id on the current session.
-func (a *Agent) watchJob(id, job, model string) {
+func (a *Agent) watchJob(id, job, model string, loras int, releaseLoras func()) {
 	defer func() {
+		releaseLoras()
 		a.release(model)
 		a.sendCurrent(a.statusMessage())
 	}()
@@ -522,8 +547,12 @@ func (a *Agent) watchJob(id, job, model string) {
 		a.mu.Lock()
 		node := a.node
 		a.mu.Unlock()
-		a.sendCurrent(a.receipts.sign(protocol.Receipt{ID: id, Node: node, Model: model, Status: status,
-			VideoSeconds: j.Seconds, Size: j.Size, TS: time.Now().UnixMilli()}))
+		rc := protocol.Receipt{ID: id, Node: node, Model: model, Status: status,
+			VideoSeconds: j.Seconds, Size: j.Size, TS: time.Now().UnixMilli()}
+		if status == http.StatusOK && loras > 0 {
+			rc.Loras = &loras
+		}
+		a.sendCurrent(a.receipts.sign(rc))
 		return
 	}
 }
@@ -598,7 +627,7 @@ func parseJob(b []byte) videoJob {
 
 func (a *Agent) statusMessage() protocol.Message {
 	total, byModel := a.free()
-	return protocol.Message{Type: "status", FreeSlots: protocol.Int(total), FreeByModel: byModel}
+	return protocol.Message{Type: "status", FreeSlots: protocol.Int(total), FreeByModel: byModel, Loras: a.loras.list()}
 }
 
 // sendCurrent sends m on the current session, if there is one.

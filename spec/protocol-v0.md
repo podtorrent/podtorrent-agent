@@ -62,12 +62,32 @@ it changes, and every 30 s. The network routes on `free_by_model`.
   "free_by_model": { "meta-llama/llama-3.3-70b": 31 } }
 ```
 
+`loras` is optional: the sha256 of the LoRAs the node holds and will accept
+requests for (see LoRAs), most recently used first, at most 256. A node that
+holds none, or whose models do not declare `lora`, omits it. A node sends a
+fresh `status` whenever the list changes, and after it refuses a request that
+named a LoRA.
+
 `manifest` — the node's manifest changed (for example the operator added a
 model). Replaces the one from `hello`; followed by a `status`. Requests in
 flight are unaffected.
 
 ```json
 { "type": "manifest", "manifest": { ...see Manifest... } }
+```
+
+`lora_ready` — the node holds a LoRA the network asked it to fetch (see
+LoRAs). Sent in reply to `lora_put`, also when the node already held it.
+
+```json
+{ "type": "lora_ready", "sha256": "9c1e…" }
+```
+
+`lora_error` — the node could not take a LoRA. `message` is short and holds no
+URL.
+
+```json
+{ "type": "lora_error", "sha256": "9c1e…", "message": "too large" }
 ```
 
 `response_start` — the engine answered a request.
@@ -118,6 +138,9 @@ Without `encoding`, `data` is UTF-8 text as above.
 
 `receipt_key` is optional: the network's key for its receipts.
 
+`lora_hosts` is optional: hostnames, besides the network's own, that the node
+may download LoRAs from (see LoRAs). Absent means the network's own host only.
+
 `request` — one inference request to forward to the local engine.
 
 ```json
@@ -151,6 +174,20 @@ requests than the node's free slots, and a node may refuse extras with
 
 ```json
 { "type": "cancel", "id": "req_123" }
+```
+
+`lora_put` — fetch a LoRA and keep it for later requests (see LoRAs). Only
+sent to a node whose model declares `lora`.
+
+```json
+{ "type": "lora_put", "sha256": "9c1e…", "size": 123456789,
+  "url": "https://<host>/…", "expires": 1761400000 }
+```
+
+`lora_drop` — delete a LoRA the node holds.
+
+```json
+{ "type": "lora_drop", "sha256": "9c1e…" }
 ```
 
 `receipt` — the network's signed account of the same request, sent in reply
@@ -197,6 +234,7 @@ Sent in `hello`. Extra fields are allowed and ignored.
 | `models[].inputs` | Optional. Reference inputs the model accepts besides the prompt: `image` (a first frame or reference image for video; the picture to edit for images) and `mask` (image edits). A request that sends an input the model does not list is refused by the network with a 400. Default none. |
 | `models[].params` | Optional. Extra request fields the model accepts beyond the OpenAI ones (see Model parameters). |
 | `models[].pipeline` | Optional. The engine serves this model as the head of a layer-split pipeline (see below). |
+| `models[].lora` | Optional. The model takes LoRAs that clients upload (see LoRAs). Image and video models only. Default: not offered. |
 | `per_video_second` | In `price` (node-wide or per model, and in `batch`): USD per second of generated video. Used for `video` models instead of the token prices, which may then be omitted. |
 | `per_image` | In `price` (same places): USD per generated image. Used for `image` models instead of the token prices, which may then be omitted. |
 
@@ -297,6 +335,9 @@ differ from model to model. A node declares what its model takes in
   its name.
 - `seed` is a whole number from 0 to 2^53. `quality` picks a quality mode the
   node offers, `auto` meaning its default.
+- `loras` is a standard field, for models that declare `lora` (see LoRAs). For
+  any other model it is not accepted and gets the same 400 as an unknown
+  field.
 
 ### Reference images
 
@@ -304,7 +345,8 @@ Reference images and masks are sent inline in the JSON body as `data:` URLs
 with base64 data (`data:image/png;base64,…`), as a string or as OpenAI's
 `{"image_url": "data:…"}` object. PNG, JPEG and WebP are allowed, 20 MB each
 at most (the whole request must fit one 32 MB frame). A node **never fetches a
-URL**: the network turns `http(s)` URLs, and multipart uploads, into `data:`
+URL from a request** (its one download is a LoRA, which the network names in a
+`lora_put` message, never in a request body): the network turns `http(s)` URLs, and multipart uploads, into `data:`
 URLs before it sends the request. Nodes delete reference images when the job
 or request ends.
 
@@ -354,6 +396,104 @@ other video requests follow OpenAI's:
 - `GET /v1/videos/{id}/content` may carry `?variant=thumbnail` or
   `?variant=spritesheet`; engines without those answer 404.
 
+## LoRAs
+
+A LoRA is a small add-on file that changes an image or video model's output
+without a new copy of the model. A client uploads one to the network, which
+keeps it private to the client's account. A node that offers the feature gets
+the file from the network, keeps it, and applies it to requests that name it.
+How clients upload and name LoRAs is the network's business; this section is
+what nodes see.
+
+A node offers LoRAs per model, in the manifest:
+
+```json
+{ "id": "example/image-1", "modality": "image",
+  "lora": { "base": "example-image-1", "slots": 2, "max_bytes": 2147483648,
+            "cache_bytes": 20000000000,
+            "price_extra": { "per_image": 0.002 } } }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `base` | A label for the base model family, 1 to 64 characters. The network only sends a LoRA to a model whose `base` equals the one the client declared for it. It cannot check more than that: a LoRA made for another base model gives bad results. |
+| `slots` | The most LoRAs one request may use, 1 to 4. The engine's workflow must have a place for each. |
+| `max_bytes` | The largest file the node accepts, at least 1. A node keeps one store of LoRAs for all its models, so if models differ it accepts the largest `max_bytes`. |
+| `cache_bytes` | Disk the node keeps for LoRAs, node-wide, at least `max_bytes` (the smallest value if models differ). When a new one does not fit, the node deletes the least recently used ones that no request in flight is using. A node that cannot make room answers `lora_error`. |
+| `price_extra` | Optional. Added to the model's unit price (`per_image` or `per_video_second`) for a request that uses at least one LoRA. |
+
+### Getting a LoRA onto the node
+
+The network sends `lora_put` with the file's `sha256` (hex), its `size` in
+bytes, a `url`, and `expires` (Unix seconds). The node:
+
+1. Answers `lora_ready` at once if it already holds that `sha256`.
+2. Otherwise refuses with `lora_error` if `size` is over `max_bytes`, `expires`
+   has passed, or any rule below is not met.
+3. Downloads `url` with a `GET`, sends no credentials (the URL is signed), and
+   hands the bytes to the engine as they arrive. It does not write the file
+   itself.
+4. Checks that the bytes it received are `size` long and hash to `sha256`, and
+   answers `lora_ready`; otherwise `lora_error`. The engine checks the same
+   (see Engine requests), so a wrong file is never kept.
+
+The download is the **only** URL a node fetches, and it is limited:
+
+- The scheme is `https`, on port 443 (the default) and with no user name or
+  password in the URL.
+- The host is the network's own host (outbound mode: the host the node
+  connected to; inbound mode has none) or one in `lora_hosts` from `welcome`.
+  The node follows no redirect to any other host, and refuses a URL whose
+  host is an IP address or `localhost`, or resolves to an address that is not
+  public (loopback, private, link-local, shared or reserved ranges). The node
+  checks the address it dials, not only the name.
+- The node stops reading at `size` bytes (and at `max_bytes`), however much
+  the server sends, and gives up when the transfer stalls.
+
+`lora_drop` deletes a LoRA. A node that has requests using it deletes it when
+they end, and stops listing it in `status` at once; a `lora_put` for it in the
+meantime simply keeps it. A node may also delete a LoRA at any time to make room; the network
+learns what it holds from `status.loras` and sends `lora_put` again when it
+needs one the node no longer has.
+
+### Engine requests
+
+The agent hands a LoRA to its engine with three requests of its own. They are
+not network requests, and the network cannot send them. They go only to an
+engine that serves LoRAs (the ComfyUI adapter), and no other engine path is
+added.
+
+| Method | Path | Body | Meaning |
+| --- | --- | --- | --- |
+| `GET` | `/v1/loras` | none | List what the engine holds: `{ "object": "list", "data": [ { "sha256": "…", "size": 123 } ] }`. The agent reads it when the link opens, so a restarted node neither downloads again what is there nor forgets what to delete. |
+| `PUT` | `/v1/loras/{sha256}` | the file's bytes | Store the LoRA. `Content-Length` is its size. The engine answers 200 at once if it already holds it. Otherwise it writes the bytes to a temporary file and keeps it only if the length is `Content-Length`, the bytes hash to `{sha256}`, and it is a safetensors file (an 8-byte length, a JSON header that fits the file, every tensor's offsets inside the file); anything else is refused with 400 and nothing is kept. 413 for a file over the engine's limit. Answers 201 when stored. |
+| `DELETE` | `/v1/loras/{sha256}` | none | Delete it. Answers 204, also if it was not held, and 409 while a queued or running job uses it. |
+
+An engine answering 404 or 405 to `PUT` does not take LoRAs; the node then
+answers `lora_error`. The agent never keeps the file itself, and never writes
+or reads any file for this.
+
+### Requests that use LoRAs
+
+For a model that declares `lora`, the request body (image or video) may carry
+`loras`: a list of up to `slots` objects, in the order to apply them.
+
+```json
+{ "model": "example/image-1", "prompt": "…",
+  "loras": [ { "sha256": "9c1e…", "scale": 0.8 } ] }
+```
+
+`scale` is a number, 0.8 if absent; the network accepts 0 to 2 in this
+version. The node forwards the body unchanged. The network only sends a
+request whose LoRAs the node has reported ready (and still lists in
+`status.loras`). An engine that does not hold a `sha256` it is given answers
+400 naming it. A request holds its LoRAs, so they cannot be deleted while it
+runs.
+
+The node never sees which account a LoRA belongs to or how the client named
+it. The operator, like the machine running the model, can read the file: a
+LoRA is private from other accounts, not from the node serving it.
+
 ## Cached prompts
 
 A cached prompt is a fixed opening of a conversation: the first *k* messages
@@ -393,10 +533,12 @@ receipts agree. Receipts hold counts only, never prompt or response content.
   | `prompt_tokens`, `completion_tokens`, `cached_tokens` | From the engine's `usage` (`prompt_tokens_details.cached_tokens`), or `null` if it reported none. |
   | `video_seconds`, `size` | Video jobs only (see Video); absent otherwise. |
   | `images`, `size` | Image requests only (see Images); absent otherwise. |
+  | `loras` | The number of LoRAs the request used (see LoRAs); absent when it used none. |
   | `ts` | Unix milliseconds when the response ended. Informational. |
 
 - The network compares `id`, `node`, `model`, `status`, the three token
-  counts, `video_seconds` and `images` with its own reading of the response. It replies with its own
+  counts, `video_seconds` and `images`, and `loras` when both receipts have
+  it, with its own reading of the response. It replies with its own
   receipt: the same fields with its own values, plus `tier` and `cost_usd`
   (at the node's manifest price; `null` for error statuses or missing
   counts), and `node_sig`, the node's signature it accepted (or `null`).

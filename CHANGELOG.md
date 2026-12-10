@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Client-uploaded LoRAs for image and video models (spec: "LoRAs"; additive).
+  New optional manifest block `models[].lora`; link messages `lora_put`,
+  `lora_drop`, `lora_ready`, `lora_error`; `status.loras`, `welcome.lora_hosts`;
+  a `loras` field on image and video requests and on receipts. A node offering
+  it downloads each LoRA from a signed `https` URL on the network's host (the
+  one URL the agent fetches) and streams it to the engine, which checks its hash
+  and that it is a safetensors file. The agent keeps what the engine holds,
+  evicts the least recently used within `cache_bytes`, and holds a LoRA while a
+  request runs. `podtorrent-comfy-video` gains `-lora-dir`, `-lora-slots` and
+  `-max-lora-bytes`, and the `{{lora1}}`, `{{lora1_scale}}`, … placeholders.
+  **Upgrade the agent before adding `lora` to a manifest.** See
+  `docs/comfyui-video.md`.
+
 ## 0.7.1 (2026-12-06)
 
 - A video job that the engine never finishes now holds its slot for at most

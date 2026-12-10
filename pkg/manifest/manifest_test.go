@@ -106,3 +106,30 @@ func TestValidateImageAndParams(t *testing.T) {
 		t.Fatalf("problems in %v, want %v", fields, want)
 	}
 }
+
+func TestValidateLora(t *testing.T) {
+	lora := &Lora{Base: "example-image-1", Slots: 2, MaxBytes: 1 << 30, CacheBytes: 8 << 30, PriceExtra: &Price{PerImage: 0.002}}
+	ok := Manifest{Node: "example-node-01", Models: []Model{{ID: "example/image-1", Slots: 1, Modality: "image", Lora: lora}}}
+	if ps := Validate(ok); len(ps) != 0 {
+		t.Fatalf("valid manifest: %v", ps)
+	}
+	text := Manifest{Node: "example-node-01", Models: []Model{{ID: "example/chat-1", Slots: 1, Lora: lora}}}
+	if ps := Validate(text); len(ps) != 1 || ps[0].Field != "models[0].lora" {
+		t.Fatalf("a text model offering loras: %v", ps)
+	}
+	bad := Manifest{Node: "example-node-01", Models: []Model{{ID: "example/image-1", Slots: 1, Modality: "image",
+		Lora: &Lora{Base: "", Slots: 9, MaxBytes: 0, CacheBytes: 0, PriceExtra: &Price{PerImage: -1}}}}}
+	if ps := Validate(bad); len(ps) != 2 {
+		t.Fatalf("a bad lora block and price: %v", ps)
+	}
+	param := []Param{{Name: "loras", Type: "string", Default: []byte(`"x"`)}}
+	clash := Manifest{Node: "example-node-01", Models: []Model{{ID: "example/image-1", Slots: 1, Modality: "image", Lora: lora, Params: param}}}
+	if ps := Validate(clash); len(ps) != 1 {
+		t.Fatalf("a param named loras on a model with lora: %v", ps)
+	}
+	// Without lora the name stays free, as before.
+	free := Manifest{Node: "example-node-01", Models: []Model{{ID: "example/image-1", Slots: 1, Modality: "image", Params: param}}}
+	if ps := Validate(free); len(ps) != 0 {
+		t.Fatalf("a param named loras on a model without lora: %v", ps)
+	}
+}

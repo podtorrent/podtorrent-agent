@@ -37,6 +37,9 @@ func main() {
 	modality := flag.String("modality", "video", "video (serves /v1/videos) or image (serves /v1/images/generations and /v1/images/edits)")
 	paramsFile := flag.String("params", "", "JSON file listing extra request fields the model accepts, in the manifest's models[].params format; each fills a {{name}} placeholder")
 	maxImages := flag.Int("max-images", 4, "image modality: most images in one request")
+	loraDir := flag.String("lora-dir", "", "ComfyUI's models/loras folder; with -lora-slots, clients' uploaded LoRAs are kept here as pt-<sha256>.safetensors")
+	loraSlots := flag.Int("lora-slots", 0, "LoRAs one request may use, 0 to 4 (0 turns uploads off); the workflow needs {{lora1}} and {{lora1_scale}} for each")
+	maxLoraBytes := flag.Int64("max-lora-bytes", 2<<30, "largest LoRA upload accepted")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -75,6 +78,7 @@ func main() {
 		}
 	}
 	a, err := comfyvideo.New(comfyvideo.Config{Modality: *modality, Params: params, InputDir: *inputDir, MaxImages: *maxImages, ComfyURL: *comfy, Workflows: workflows, DefaultMode: *defMode, Model: *model,
+		LoraDir: *loraDir, LoraSlots: *loraSlots, MaxLoraBytes: *maxLoraBytes,
 		Sizes: strings.Split(*sizes, ","), MinSecs: *minSecs, MaxSecs: *maxSecs, DefSecs: *defSecs, FPS: *fps,
 		FrameMultiple: *frameMultiple, FrameOffset: *frameOffset, Keep: *keep, MaxQueued: *maxQueued, StatePath: *state, OutputDir: *outputDir, Log: log})
 	if err != nil {
