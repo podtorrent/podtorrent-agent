@@ -118,6 +118,7 @@ still starting, so the agent can connect first.
 | `-lora-slots` | 0 | LoRAs one request may use, 0 to 4. 0 turns [uploaded LoRAs](#client-uploaded-loras) off. |
 | `-lora-dir` | (none) | ComfyUI's `models/loras` folder. Required with `-lora-slots`. |
 | `-max-lora-bytes` | 2 GiB | Largest LoRA file accepted. |
+| `-lora-strip-prefix` | (none) | Removes this prefix from the tensor names of an uploaded LoRA whose names all start with it. See [Client-uploaded LoRAs](#client-uploaded-loras). |
 | `-keep` | 24h | Ended jobs are forgotten after this, and their content then returns 404. |
 | `-output-dir` | (none) | ComfyUI's `output` folder. If set, a job's clip is deleted when the job is forgotten. Otherwise ComfyUI keeps it. |
 | `-state` | `comfy-video-jobs.json` | Jobs are kept here across restarts (ids, status, file names; no prompts). Empty keeps them in memory only. |
@@ -198,6 +199,16 @@ pick it with care (a LoRA trained for a different base model gives bad
 pictures). `cache_bytes` is the disk you give to LoRAs; the least recently
 used ones are deleted when a new one does not fit. `price_extra` is added to
 the unit price for requests that use a LoRA.
+
+**LTX and ComfyUI: key names.** Some ComfyUI versions (0.47 was tested) map an
+LTX LoRA's keys by bare layer name and silently ignore a file whose keys start
+with the diffusers prefix `transformer.`, as Lightricks' official LoRAs do:
+the job completes with no LoRA applied (ComfyUI's console says
+`lora key not loaded`). Start the program with `-lora-strip-prefix transformer.`
+and it removes the prefix when it stores such a file. Only the header changes
+(same length, same offsets), and the file keeps the name the agent knows it by.
+A file with some other key style is stored as it came. Leave the flag off for
+models whose ComfyUI loader expects the prefix.
 
 **What it does.**
 

@@ -6,6 +6,7 @@ package comfyvideo
 // ... placeholders for the requests that name them.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -313,9 +314,12 @@ func (a *Adapter) putLora(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.Remove(tmp.Name()) // a no-op once renamed
+	// The hash covers the bytes as sent; the stored header may have its keys
+	// renamed (same length), so the file keeps the name the network knows.
 	h := sha256.New()
+	h.Write(hdr)
 	out := io.MultiWriter(tmp, h)
-	n, err := out.Write(hdr)
+	n, err := tmp.Write(stripKeyPrefix(hdr, a.cfg.LoraStripPrefix))
 	if err == nil {
 		var m int64
 		m, err = io.Copy(out, body)
@@ -403,6 +407,53 @@ func readSafetensorsHeader(r io.Reader, total int64) ([]byte, error) {
 		}
 	}
 	return append(lenBuf[:], hdr...), nil
+}
+
+// stripKeyPrefix returns hdr (the 8-byte length and JSON header of a
+// safetensors file) with prefix removed from every tensor name, when all of
+// them start with it. Some ComfyUI versions map LTX LoRA keys by bare layer
+// name and skip a file whose keys start with the diffusers "transformer."
+// prefix. The new header is padded with spaces to the old length, so offsets
+// and the file size do not change. Anything unusual returns hdr as it is.
+func stripKeyPrefix(hdr []byte, prefix string) []byte {
+	if prefix == "" || len(hdr) < 10 {
+		return hdr
+	}
+	var tensors map[string]json.RawMessage
+	if json.Unmarshal(hdr[8:], &tensors) != nil {
+		return hdr
+	}
+	renamed := make(map[string]json.RawMessage, len(tensors))
+	for name, raw := range tensors {
+		if name != "__metadata__" {
+			rest, ok := strings.CutPrefix(name, prefix)
+			if !ok || rest == "" {
+				return hdr
+			}
+			name = rest
+		}
+		if _, dup := renamed[name]; dup {
+			return hdr
+		}
+		renamed[name] = raw
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(renamed) != nil {
+		return hdr
+	}
+	body := bytes.TrimRight(buf.Bytes(), "\n")
+	if len(body) > len(hdr)-8 {
+		return hdr
+	}
+	out := make([]byte, len(hdr))
+	copy(out, hdr[:8])
+	copy(out[8:], body)
+	for i := 8 + len(body); i < len(out); i++ {
+		out[i] = ' '
+	}
+	return out
 }
 
 // loraNames lists the pt-*.safetensors files in the loras folder, sorted. It

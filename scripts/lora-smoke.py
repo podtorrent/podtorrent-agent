@@ -136,7 +136,7 @@ def lora_key_style(path):
     if keys and all(k.startswith("transformer.") for k in keys):
         print("WARNING: this LoRA's keys start with 'transformer.' (diffusers style). Some ComfyUI versions")
         print("         ignore such keys for LTX ('lora key not loaded' in ComfyUI's console). If the 0.8 render")
-        print("         shows no change, rename the keys (strip 'transformer.') and pass the new file with --lora.")
+        print("         shows no change, rerun with --adapter-args '-lora-strip-prefix transformer.'.")
 
 
 def http(method, url, body=None, headers=None, timeout=120):

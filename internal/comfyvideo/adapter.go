@@ -76,6 +76,9 @@ type Config struct {
 	LoraDir      string
 	LoraSlots    int
 	MaxLoraBytes int64
+	// LoraStripPrefix, if set, is removed from every tensor name of an uploaded
+	// LoRA whose names all start with it (see stripKeyPrefix). Empty: stored as sent.
+	LoraStripPrefix string
 }
 
 // job is what the adapter keeps per job: never the prompt text.

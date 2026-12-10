@@ -40,6 +40,7 @@ func main() {
 	loraDir := flag.String("lora-dir", "", "ComfyUI's models/loras folder; with -lora-slots, clients' uploaded LoRAs are kept here as pt-<sha256>.safetensors")
 	loraSlots := flag.Int("lora-slots", 0, "LoRAs one request may use, 0 to 4 (0 turns uploads off); the workflow needs {{lora1}} and {{lora1_scale}} for each")
 	maxLoraBytes := flag.Int64("max-lora-bytes", 2<<30, "largest LoRA upload accepted")
+	loraStrip := flag.String("lora-strip-prefix", "", `remove this prefix from the tensor names of uploaded LoRAs that all start with it (ComfyUI versions that skip diffusers-style LTX LoRAs need "transformer.")`)
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -78,7 +79,7 @@ func main() {
 		}
 	}
 	a, err := comfyvideo.New(comfyvideo.Config{Modality: *modality, Params: params, InputDir: *inputDir, MaxImages: *maxImages, ComfyURL: *comfy, Workflows: workflows, DefaultMode: *defMode, Model: *model,
-		LoraDir: *loraDir, LoraSlots: *loraSlots, MaxLoraBytes: *maxLoraBytes,
+		LoraDir: *loraDir, LoraSlots: *loraSlots, MaxLoraBytes: *maxLoraBytes, LoraStripPrefix: *loraStrip,
 		Sizes: strings.Split(*sizes, ","), MinSecs: *minSecs, MaxSecs: *maxSecs, DefSecs: *defSecs, FPS: *fps,
 		FrameMultiple: *frameMultiple, FrameOffset: *frameOffset, Keep: *keep, MaxQueued: *maxQueued, StatePath: *state, OutputDir: *outputDir, Log: log})
 	if err != nil {

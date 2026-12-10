@@ -288,3 +288,67 @@ func TestParseAndFillLoras(t *testing.T) {
 		t.Fatalf("filled inputs: %v", in)
 	}
 }
+
+func prefixed(names ...string) []byte {
+	hdr := `{"__metadata__":{"format":"pt"}`
+	for i, n := range names {
+		hdr += `,"` + n + `":{"dtype":"F32","shape":[1],"data_offsets":[` + string(rune('0'+i*4)) + `,` + string(rune('0'+i*4+4)) + `]}`
+	}
+	hdr += "}"
+	b := binary.LittleEndian.AppendUint64(nil, uint64(len(hdr)))
+	b = append(b, hdr...)
+	return append(b, make([]byte, 4*len(names))...)
+}
+
+func TestLoraStripPrefix(t *testing.T) {
+	a, dir := loraAdapter(t, 2, loraWorkflow)
+	a.cfg.LoraStripPrefix = "transformer."
+	f := prefixed("transformer.blocks.0.to_k.lora_A.weight", "transformer.blocks.0.to_k.lora_B.weight")
+	if rec := put(a, sum(f), f); rec.Code != http.StatusCreated {
+		t.Fatalf("put: %d %s", rec.Code, rec.Body)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, loraFile(sum(f))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(f) || !bytes.Equal(got[len(got)-8:], f[len(f)-8:]) {
+		t.Fatalf("size or data changed: %d vs %d", len(got), len(f))
+	}
+	if bytes.Contains(got, []byte("transformer.")) || !bytes.Contains(got, []byte(`"blocks.0.to_k.lora_A.weight"`)) {
+		t.Fatalf("keys not renamed: %s", got)
+	}
+	if _, err := readSafetensorsHeader(bytes.NewReader(got), int64(len(got))); err != nil {
+		t.Fatalf("stored file is not valid safetensors: %v", err)
+	}
+	// the listing still reports the sha the network knows
+	rec := httptest.NewRecorder()
+	a.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/loras", nil))
+	if !strings.Contains(rec.Body.String(), sum(f)) {
+		t.Fatalf("list: %s", rec.Body)
+	}
+}
+
+func TestLoraStripPrefixLeavesOthersAlone(t *testing.T) {
+	for name, f := range map[string][]byte{
+		"mixed":    prefixed("transformer.a.weight", "b.weight"),
+		"no match": prefixed("a.weight", "b.weight"),
+		"clash":    prefixed("transformer.a.weight", "a.weight"),
+	} {
+		a, dir := loraAdapter(t, 2, loraWorkflow)
+		a.cfg.LoraStripPrefix = "transformer."
+		if rec := put(a, sum(f), f); rec.Code != http.StatusCreated {
+			t.Fatalf("%s put: %d %s", name, rec.Code, rec.Body)
+		}
+		got, _ := os.ReadFile(filepath.Join(dir, loraFile(sum(f))))
+		if !bytes.Equal(got, f) {
+			t.Errorf("%s: file was changed", name)
+		}
+	}
+	// off by default
+	a, dir := loraAdapter(t, 2, loraWorkflow)
+	f := prefixed("transformer.a.weight")
+	put(a, sum(f), f)
+	if got, _ := os.ReadFile(filepath.Join(dir, loraFile(sum(f)))); !bytes.Equal(got, f) {
+		t.Error("renamed with the flag off")
+	}
+}
