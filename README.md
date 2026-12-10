@@ -126,6 +126,8 @@ git clone https://github.com/podtorrent/podtorrent-agent && cd podtorrent-agent
 make dev    # needs Go 1.24+; starts a mock engine, a mock network and the agent
 ```
 
+On Windows, if the clone fails with "Filename too long", use `git -c core.longpaths=true clone ...`.
+
 In a second terminal, be the customer:
 
 ```bash

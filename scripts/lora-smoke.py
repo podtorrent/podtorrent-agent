@@ -269,7 +269,7 @@ def main():
     exe = "podtorrent-comfy-video" + (".exe" if os.name == "nt" else "")
     bindir = a.bin_dir or os.path.join(work, "bin")
     binary = os.path.join(bindir, exe)
-    if not os.path.exists(binary):
+    if not a.bin_dir:  # always rebuild our own copy (a no-op when nothing changed), so no stale binary is reused
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         print("building", exe)
         r = subprocess.run(["go", "build", "-buildvcs=false", "-o", bindir + os.sep, "./cmd/podtorrent-comfy-video"], cwd=repo)
