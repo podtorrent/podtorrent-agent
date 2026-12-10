@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -89,7 +90,11 @@ func TestLoraConfigChecks(t *testing.T) {
 }
 
 func TestLoraDirWithGlobCharacters(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "loras [v2] *")
+	name := "loras [v2] *"
+	if runtime.GOOS == "windows" {
+		name = "loras [v2]" // Windows forbids * in names; brackets still reach filepath.Glob
+	}
+	dir := filepath.Join(t.TempDir(), name)
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}

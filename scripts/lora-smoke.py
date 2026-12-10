@@ -115,6 +115,30 @@ def sha256_file(path):
     return h.hexdigest()
 
 
+def frame_hashes(path):
+    """MD5 of every decoded video frame, or None without ffmpeg."""
+    try:
+        out = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-map", "0:v:0", "-f", "framemd5", "-"],
+                             capture_output=True, text=True, timeout=600).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return [l.rsplit(",", 1)[-1].strip() for l in out.splitlines() if l and not l.startswith("#")]
+
+
+def lora_key_style(path):
+    """Warn when a LoRA's keys use the diffusers 'transformer.' prefix, which ComfyUI 0.47 does not map for LTX."""
+    try:
+        with open(path, "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            keys = [k for k in json.loads(f.read(n)) if k != "__metadata__"]
+    except Exception:
+        return
+    if keys and all(k.startswith("transformer.") for k in keys):
+        print("WARNING: this LoRA's keys start with 'transformer.' (diffusers style). Some ComfyUI versions")
+        print("         ignore such keys for LTX ('lora key not loaded' in ComfyUI's console). If the 0.8 render")
+        print("         shows no change, rename the keys (strip 'transformer.') and pass the new file with --lora.")
+
+
 def http(method, url, body=None, headers=None, timeout=120):
     req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
     try:
@@ -248,7 +272,7 @@ def main():
     if not os.path.exists(binary):
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         print("building", exe)
-        r = subprocess.run(["go", "build", "-o", bindir + os.sep, "./cmd/podtorrent-comfy-video"], cwd=repo)
+        r = subprocess.run(["go", "build", "-buildvcs=false", "-o", bindir + os.sep, "./cmd/podtorrent-comfy-video"], cwd=repo)
         if r.returncode:
             die("go build failed (need Go 1.24+), or pass --bin-dir")
         note("built " + binary)
@@ -293,6 +317,7 @@ def main():
         synthetic_lora(lora)
         print("no LTX LoRA found; using a tiny synthetic file (checks the plumbing, not the look).",
               "Pass --lora <file> for a real one.")
+    lora_key_style(lora)
     sha = sha256_file(lora)
     bad = os.path.join(work, "bad.bin")
     with open(bad, "wb") as f:
@@ -357,18 +382,29 @@ def main():
                     clips["A_original"] = out
         finally:
             orig.stop()
-        h = {k: sha256_file(v) for k, v in clips.items()}
-        print("\nclip hashes:")
-        for k in sorted(h):
-            print("  %s  %s" % (h[k][:16], k))
-        if "A_original" in h and "B_slots_unused" in h:
-            check("no-op slot leaves output unchanged (A == B)", h["A_original"] == h["B_slots_unused"],
-                  "byte-identical" if h["A_original"] == h["B_slots_unused"] else
-                  "files differ: compare the clips by eye; mp4 metadata can differ even when frames match")
-        if "B_slots_unused" in h and "C_scale_0" in h:
-            check("scale 0 equals unused slot (B == C)", h["B_slots_unused"] == h["C_scale_0"])
-        if real and "B_slots_unused" in h and "D_scale_0.8" in h:
-            check("LoRA at 0.8 changes the output (B != D)", h["B_slots_unused"] != h["D_scale_0.8"])
+        # Compare decoded frames: ComfyUI writes the whole workflow into the mp4
+        # metadata, so the files differ whenever the workflow does.
+        fr = {k: frame_hashes(v) for k, v in clips.items()}
+        if any(v is None for v in fr.values()):
+            print("\nffmpeg not found: cannot compare frames. Install it, or compare the clips by eye;")
+            print("the files themselves always differ (workflow metadata).")
+        else:
+            def diff(x, y):
+                if x not in fr or y not in fr:
+                    return None
+                n = max(len(fr[x]), len(fr[y]))
+                return sum(1 for i in range(n) if i >= len(fr[x]) or i >= len(fr[y]) or fr[x][i] != fr[y][i]), n
+            for name, x, y in (("no-op slot leaves output unchanged (A == B)", "A_original", "B_slots_unused"),
+                               ("scale 0 equals unused slot (B == C)", "B_slots_unused", "C_scale_0")):
+                d = diff(x, y)
+                if d:
+                    check(name, d[0] == 0, "%d of %d frames differ" % d)
+            d = diff("B_slots_unused", "D_scale_0.8")
+            if d and real:
+                ok = d[0] > 0
+                check("LoRA at 0.8 changes the frames (B != D)", ok,
+                      "%d of %d frames differ" % d + ("" if ok else
+                      "; the LoRA had no effect. Look for 'lora key not loaded' in ComfyUI's console"))
         print("\nclips are in", work, "- watch A, B and D.")
     return finish(0)
 
