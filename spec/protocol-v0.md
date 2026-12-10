@@ -447,8 +447,10 @@ there), and lists it in the model's `lora` block:
 
 - An entry is offered only while the engine lists its `sha256` in
   `GET /v1/loras` (see Engine requests). The node checks when the link opens
-  and drops an entry the engine does not hold from what it advertises; it
-  reports the rest in `status.loras` like any held LoRA.
+  and lists in `status.loras`, like any held LoRA, only the files the engine
+  holds; the network offers an entry only while its `sha256` is in
+  `status.loras`. A file added to the engine later is noticed at the next
+  link.
 - A library file is **pinned**: it is never evicted to make room, never counts
   against `cache_bytes`, and a `lora_drop` for its `sha256` is ignored. It
   does count against `slots`, like any LoRA in a request.

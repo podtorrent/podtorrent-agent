@@ -1,6 +1,7 @@
 package protocol_test
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -54,5 +55,44 @@ func TestReceiptLorasCompareOnlyWhenBothSay(t *testing.T) {
 	}
 	if with(two).SameCounts(with(three)) {
 		t.Error("different loras counts matched")
+	}
+}
+
+func TestLoraLibraryCheck(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	scale := 0.8
+	base := func() protocol.Lora {
+		return protocol.Lora{Base: "b", Slots: 2, MaxBytes: 100, CacheBytes: 100,
+			Library: []protocol.LibraryLora{{Name: "cinematic", SHA256: sha, Size: 10, Label: "Cinematic", DefaultScale: &scale}}}
+	}
+	ok := base()
+	if err := ok.Check(); err != nil {
+		t.Fatal(err)
+	}
+	over := 2.5
+	for name, mutate := range map[string]func(*protocol.Lora){
+		"no name":       func(l *protocol.Lora) { l.Library[0].Name = "" },
+		"upper name":    func(l *protocol.Lora) { l.Library[0].Name = "Cine" },
+		"space in name": func(l *protocol.Lora) { l.Library[0].Name = "a b" },
+		"long name":     func(l *protocol.Lora) { l.Library[0].Name = strings.Repeat("x", 65) },
+		"bad sha":       func(l *protocol.Lora) { l.Library[0].SHA256 = "ABC" },
+		"no size":       func(l *protocol.Lora) { l.Library[0].Size = 0 },
+		"long label":    func(l *protocol.Lora) { l.Library[0].Label = strings.Repeat("x", 65) },
+		"scale over 2":  func(l *protocol.Lora) { l.Library[0].DefaultScale = &over },
+		"duplicate name": func(l *protocol.Lora) {
+			l.Library = append(l.Library, l.Library[0])
+		},
+		"too many": func(l *protocol.Lora) {
+			l.Library = nil
+			for i := 0; i <= protocol.MaxLibraryLoras; i++ {
+				l.Library = append(l.Library, protocol.LibraryLora{Name: fmt.Sprintf("n%d", i), SHA256: sha, Size: 1})
+			}
+		},
+	} {
+		l := base()
+		mutate(&l)
+		if l.Check() == nil {
+			t.Errorf("%s was accepted", name)
+		}
 	}
 }

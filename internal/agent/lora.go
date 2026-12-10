@@ -40,11 +40,12 @@ const loraIdle = 60 * time.Second
 const loraMaxTime = 30 * time.Minute
 
 type loraEntry struct {
-	size  int64
-	used  time.Time
-	added time.Time // when the agent learned of it; a sync that started earlier must not forget it
-	refs  int       // requests running with it
-	drop  bool      // lora_drop or eviction pending: hidden from status, deleted when refs reaches 0
+	size   int64
+	used   time.Time
+	added  time.Time // when the agent learned of it; a sync that started earlier must not forget it
+	refs   int       // requests running with it
+	drop   bool      // lora_drop or eviction pending: hidden from status, deleted when refs reaches 0
+	pinned bool      // an operator's library file: never evicted, dropped or counted against the cache
 }
 
 type loraFetch struct {
@@ -174,6 +175,22 @@ func (a *Agent) engineLora(ctx context.Context, method, path string, body io.Rea
 	return resp.StatusCode, nil
 }
 
+// librarySHAs is the set of files the manifest lists as library LoRAs.
+func (a *Agent) librarySHAs() map[string]bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := map[string]bool{}
+	for _, mod := range a.manifest.Models {
+		if mod.Lora == nil {
+			continue
+		}
+		for _, e := range mod.Lora.Library {
+			out[e.SHA256] = true
+		}
+	}
+	return out
+}
+
 // syncLoras reads what the engine holds (GET /v1/loras) so a restarted agent
 // neither downloads again what is already there nor forgets what to evict.
 func (a *Agent) syncLoras(ctx context.Context) {
@@ -196,6 +213,7 @@ func (a *Agent) syncLoras(ctx context.Context) {
 	}
 	s := a.loras
 	var retry []string
+	library := a.librarySHAs()
 	s.mu.Lock()
 	seen := map[string]bool{}
 	for _, d := range list.Data {
@@ -216,6 +234,17 @@ func (a *Agent) syncLoras(ctx context.Context) {
 		// Gone from the engine. One added after this read started may be newer than it.
 		if !seen[sha] && e.refs == 0 && e.added.Before(started) {
 			delete(s.held, sha)
+		}
+	}
+	for sha, e := range s.held {
+		e.pinned = library[sha]
+		if e.pinned {
+			e.drop = false // a library file is never waiting to be deleted
+		}
+	}
+	for sha := range library {
+		if !seen[sha] {
+			a.cfg.Log.Warn("library LoRA is not held by the engine, so it is not offered", "sha256", short(sha))
 		}
 	}
 	s.synced = true
@@ -367,6 +396,10 @@ func (a *Agent) loraDrop(sha string) {
 	s := a.loras
 	s.mu.Lock()
 	e := s.held[sha]
+	if e != nil && e.pinned {
+		s.mu.Unlock()
+		return // an operator's library file: the network cannot delete it
+	}
 	if e != nil && e.refs > 0 {
 		e.drop = true // deleted when the last request using it ends
 		s.mu.Unlock()
@@ -389,7 +422,7 @@ func (a *Agent) makeRoom(need, cache int64) error {
 	s.mu.Lock()
 	var pinned int64
 	for _, e := range s.held {
-		if e.refs > 0 {
+		if e.refs > 0 && !e.pinned {
 			pinned += e.size
 		}
 	}
@@ -402,7 +435,9 @@ func (a *Agent) makeRoom(need, cache int64) error {
 		s.mu.Lock()
 		var total int64
 		for _, e := range s.held {
-			total += e.size
+			if !e.pinned {
+				total += e.size
+			}
 		}
 		if total+s.reserved+need <= cache {
 			s.reserved += need
@@ -412,7 +447,7 @@ func (a *Agent) makeRoom(need, cache int64) error {
 		var victim string
 		var oldest time.Time
 		for sha, e := range s.held {
-			if e.refs == 0 && (victim == "" || e.used.Before(oldest)) {
+			if e.refs == 0 && !e.pinned && (victim == "" || e.used.Before(oldest)) {
 				victim, oldest = sha, e.used
 			}
 		}

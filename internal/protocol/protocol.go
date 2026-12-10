@@ -115,7 +115,21 @@ type Lora struct {
 	MaxBytes   int64  `json:"max_bytes"`             // largest file accepted
 	CacheBytes int64  `json:"cache_bytes"`           // disk kept for LoRAs, node-wide
 	PriceExtra *Price `json:"price_extra,omitempty"` // added to the unit price when a request uses a LoRA
+	// LoRAs the operator holds in the engine, selectable by name (spec: "Library LoRAs").
+	Library []LibraryLora `json:"library,omitempty"`
 }
+
+// LibraryLora is one LoRA the operator provides (spec: "Library LoRAs").
+type LibraryLora struct {
+	Name         string   `json:"name"`                    // 1 to 64 characters of a-z, 0-9, - and _; unique in the node
+	SHA256       string   `json:"sha256"`                  // the file's identity
+	Size         int64    `json:"size"`                    // bytes
+	Label        string   `json:"label,omitempty"`         // for people, up to 64 characters
+	DefaultScale *float64 `json:"default_scale,omitempty"` // 0 to 2, default 0.8
+}
+
+// MaxLibraryLoras is the most library entries one model may list.
+const MaxLibraryLoras = 32
 
 // MaxLoraSlots is the most LoRAs one request may use.
 const MaxLoraSlots = 4
@@ -131,8 +145,41 @@ func (l *Lora) Check() error {
 		return errors.New("lora.max_bytes must be greater than 0")
 	case l.CacheBytes < l.MaxBytes:
 		return errors.New("lora.cache_bytes must be at least lora.max_bytes")
+	case len(l.Library) > MaxLibraryLoras:
+		return fmt.Errorf("lora.library has more than %d entries", MaxLibraryLoras)
+	}
+	names := map[string]bool{}
+	for i, e := range l.Library {
+		f := fmt.Sprintf("lora.library[%d]", i)
+		switch {
+		case !validLibraryName(e.Name):
+			return fmt.Errorf("%s.name must be 1 to 64 characters of a-z, 0-9, - and _", f)
+		case names[e.Name]:
+			return fmt.Errorf("%s.name %q is listed twice", f, e.Name)
+		case !ValidSHA256(e.SHA256):
+			return fmt.Errorf("%s.sha256 must be 64 lowercase hex digits", f)
+		case e.Size <= 0:
+			return fmt.Errorf("%s.size must be greater than 0", f)
+		case len(e.Label) > 64:
+			return fmt.Errorf("%s.label must be at most 64 characters", f)
+		case e.DefaultScale != nil && (*e.DefaultScale < 0 || *e.DefaultScale > 2):
+			return fmt.Errorf("%s.default_scale must be from 0 to 2", f)
+		}
+		names[e.Name] = true
 	}
 	return nil
+}
+
+func validLibraryName(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // ValidSHA256 reports whether s is 64 lowercase hex digits.
