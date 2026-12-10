@@ -421,6 +421,46 @@ A node offers LoRAs per model, in the manifest:
 | `max_bytes` | The largest file the node accepts, at least 1. A node keeps one store of LoRAs for all its models, so if models differ it accepts the largest `max_bytes`. |
 | `cache_bytes` | Disk the node keeps for LoRAs, node-wide, at least `max_bytes` (the smallest value if models differ). When a new one does not fit, the node deletes the least recently used ones that no request in flight is using. A node that cannot make room answers `lora_error`. |
 | `price_extra` | Optional. Added to the model's unit price (`per_image` or `per_video_second`) for a request that uses at least one LoRA. |
+| `library` | Optional. LoRAs the operator provides, selectable by every client by name (see Library LoRAs). Up to 32 entries. |
+
+### Library LoRAs
+
+An operator can also offer LoRAs of their own, which any client may name
+without uploading. The operator puts each file into the engine's LoRA store
+(by the same means the engine uses for a `PUT`, or by placing the file
+there), and lists it in the model's `lora` block:
+
+```json
+"lora": { "base": "example-image-1", "slots": 2, "max_bytes": 2147483648,
+          "cache_bytes": 20000000000,
+          "library": [ { "name": "cinematic", "sha256": "9c1e…", "size": 123456789,
+                         "label": "Cinematic", "default_scale": 0.8 } ] }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `name` | 1 to 64 characters from `a-z`, `0-9`, `-` and `_`, unique within the node. How a client names it. |
+| `sha256` | Hex hash of the file. This is its identity; requests reach the node as `{ "sha256", "scale" }` like any other LoRA. |
+| `size` | The file's size in bytes. |
+| `label` | Optional. A short name for people, up to 64 characters. Default `name`. |
+| `default_scale` | Optional. The scale used when a client names the entry without one, 0 to 2. Default 0.8. |
+
+- An entry is offered only while the engine lists its `sha256` in
+  `GET /v1/loras` (see Engine requests). The node checks when the link opens
+  and lists in `status.loras`, like any held LoRA, only the files the engine
+  holds; the network offers an entry only while its `sha256` is in
+  `status.loras`. A file added to the engine later is noticed at the next
+  link.
+- A library file is **pinned**: it is never evicted to make room, never counts
+  against `cache_bytes`, and a `lora_drop` for its `sha256` is ignored. It
+  does count against `slots`, like any LoRA in a request.
+- The entry's price is the model's `price_extra`; there is no per-entry price in
+  this version.
+- Entries come only from the manifest. The network never fetches a library
+  file, so `lora_put` is not sent for one. A client's own upload of the same
+  file keeps working and is treated as the same file (same `sha256`).
+- The node never learns whether a request used a library entry or an
+  upload: the request is the same.
 
 ### Getting a LoRA onto the node
 

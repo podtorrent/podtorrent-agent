@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"github.com/podtorrent/podtorrent-agent/internal/protocol"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -46,5 +47,38 @@ func TestMakeRoomRefusesWithoutEvicting(t *testing.T) {
 	}
 	if deletes.Load() != 1 || a.loras.held[sha(2)] != nil || a.loras.held[sha(3)] == nil || a.loras.reserved != 400 {
 		t.Fatalf("expected only the oldest idle LoRA evicted: deletes=%d held=%d reserved=%d", deletes.Load(), len(a.loras.held), a.loras.reserved)
+	}
+}
+
+// A library file is never evicted, never dropped by the network, and does not
+// count against the cache.
+func TestLibraryLoraIsPinned(t *testing.T) {
+	var deletes atomic.Int32
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			deletes.Add(1)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer engine.Close()
+	a := New(Config{EngineURL: engine.URL})
+	now := time.Now()
+	lib, up := fmt.Sprintf("%064d", 1), fmt.Sprintf("%064d", 2)
+	a.loras.held[lib] = &loraEntry{size: 2000, used: now.Add(-time.Hour), pinned: true}
+	a.loras.held[up] = &loraEntry{size: 1000, used: now}
+
+	// The 2000 pinned bytes do not count: 1000 held + 2000 new needs one eviction, and the
+	// oldest file (the pinned one) is not the victim.
+	if err := a.makeRoom(2000, 2500); err != nil {
+		t.Fatal(err)
+	}
+	if a.loras.held[lib] == nil || a.loras.held[up] != nil {
+		t.Fatalf("expected the upload evicted and the library file kept")
+	}
+
+	a.manifest.Models = []protocol.Model{{ID: "m", Modality: "image", Lora: &protocol.Lora{Base: "b", Slots: 1, MaxBytes: 1, CacheBytes: 1}}}
+	a.loraDrop(lib)
+	if a.loras.held[lib] == nil || a.loras.held[lib].drop || deletes.Load() != 1 {
+		t.Fatalf("a lora_drop touched a library file: deletes=%d", deletes.Load())
 	}
 }
