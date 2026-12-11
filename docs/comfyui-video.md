@@ -88,6 +88,48 @@ them: `-workflow best=h3.json,fast=h3-fast.json`. Clients pick one with
 `"quality": "fast"` in the request; the first is the default. The price per
 second is the same for every mode.
 
+### LoRAs
+
+A LoRA is a small add-on file (`.safetensors`, in ComfyUI's `models/loras`)
+that changes a model's look or subject without a new copy of the model. It
+must match the base model it was trained for. This program needs no special
+support: a LoRA is a `LoraLoader` node in your workflow. There are two ways to
+offer one.
+
+**A LoRA that belongs to a model.** Put the file name in the exported
+workflow's loader node and serve it under its own model id, with its own price:
+
+```json
+"lora": { "class_type": "LoraLoaderModelOnly",
+          "inputs": { "model": ["unet", 0], "lora_name": "my-style-v2.safetensors",
+                      "strength_model": 0.8 } }
+```
+
+Run one `podtorrent-comfy-video` per model id (`-model example/image-1+my-style-v2`)
+and list each id in your manifest. Clients pick it with `model`.
+
+**A LoRA the client chooses.** Use placeholders for the file and its strength,
+and declare them as [extra parameters](#extra-parameters):
+
+```json
+"inputs": { "model": ["unet", 0], "lora_name": "{{lora}}", "strength_model": "{{lora_scale}}" }
+```
+
+```json
+[
+  { "name": "lora", "type": "string", "enum": ["my-style-v2.safetensors", "other.safetensors"],
+    "default": "my-style-v2.safetensors" },
+  { "name": "lora_scale", "type": "number", "min": 0, "max": 2, "default": 0 }
+]
+```
+
+The request sets `"lora": "other.safetensors", "lora_scale": 0.8`. A file that
+is not in the `enum` gets a 400 that names it. A loader always needs a file, so
+a scale of 0 is how a request uses none.
+
+The price per second or per image is the same whichever LoRA a request picks.
+To charge more for a LoRA, serve it as its own model id (the first way).
+
 ## 3. Run it
 
 ```bash
