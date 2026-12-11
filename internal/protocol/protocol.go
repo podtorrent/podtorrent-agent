@@ -117,6 +117,9 @@ type Lora struct {
 	PriceExtra *Price `json:"price_extra,omitempty"` // added to the unit price when a request uses a LoRA
 	// LoRAs the operator holds in the engine, selectable by name (spec: "Library LoRAs").
 	Library []LibraryLora `json:"library,omitempty"`
+	// What a LoRA's tensor names and shapes must look like to fit the base
+	// model (spec: "Does it fit?"). Absent: no check.
+	Match *LoraMatch `json:"match,omitempty"`
 }
 
 // LibraryLora is one LoRA the operator provides (spec: "Library LoRAs").
@@ -147,6 +150,9 @@ func (l *Lora) Check() error {
 		return errors.New("lora.cache_bytes must be at least lora.max_bytes")
 	case len(l.Library) > MaxLibraryLoras:
 		return fmt.Errorf("lora.library has more than %d entries", MaxLibraryLoras)
+	}
+	if err := l.Match.Check(); err != nil {
+		return err
 	}
 	names := map[string]bool{}
 	for i, e := range l.Library {

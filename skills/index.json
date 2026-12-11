@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "latest": "v0.7.1",
+  "latest": "v0.8.0",
   "skills": [
     {
       "id": "migrate-v0.7.0",
@@ -19,6 +19,15 @@
       "summary": "Upgrades an existing PodTorrent node (podtorrent-agent, and podtorrent-comfy-video if used) to v0.7.1, which cancels a video job the engine never finishes after 5 minutes instead of holding its slot for 6 hours.",
       "path": "skills/migrate-v0.7.1/SKILL.md",
       "url": "https://raw.githubusercontent.com/podtorrent/podtorrent-agent/main/skills/migrate-v0.7.1/SKILL.md"
+    },
+    {
+      "id": "migrate-v0.8.0",
+      "kind": "migrate",
+      "from": "v0.7.1",
+      "to": "v0.8.0",
+      "summary": "Upgrades an existing PodTorrent node (podtorrent-agent, and podtorrent-comfy-video if used) to v0.8.0, which adds client-uploaded and library LoRAs for image and video models and an optional check that refuses a LoRA that does not fit the model.",
+      "path": "skills/migrate-v0.8.0/SKILL.md",
+      "url": "https://raw.githubusercontent.com/podtorrent/podtorrent-agent/v0.8.0/skills/migrate-v0.8.0/SKILL.md"
     }
   ]
 }

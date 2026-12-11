@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"log/slog"
@@ -41,6 +42,7 @@ func main() {
 	loraSlots := flag.Int("lora-slots", 0, "LoRAs one request may use, 0 to 4 (0 turns uploads off); the workflow needs {{lora1}} and {{lora1_scale}} for each")
 	maxLoraBytes := flag.Int64("max-lora-bytes", 2<<30, "largest LoRA upload accepted")
 	loraStrip := flag.String("lora-strip-prefix", "", `remove this prefix from the tensor names of uploaded LoRAs that all start with it (ComfyUI versions that skip diffusers-style LTX LoRAs need "transformer.")`)
+	loraMatch := flag.String("lora-match", "", `the model's lora.match from the manifest as JSON, or @file: refuse a LoRA whose tensor names and shapes do not fit, e.g. '{"key_contains_any":["transformer_blocks"],"dims":[2048]}'`)
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -78,8 +80,26 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	var match *protocol.LoraMatch
+	if *loraMatch != "" {
+		b := []byte(*loraMatch)
+		if file, ok := strings.CutPrefix(*loraMatch, "@"); ok {
+			var err error
+			if b, err = os.ReadFile(file); err != nil {
+				log.Error("read -lora-match", "err", err)
+				os.Exit(1)
+			}
+		}
+		dec := json.NewDecoder(bytes.NewReader(b))
+		dec.DisallowUnknownFields()
+		match = &protocol.LoraMatch{}
+		if err := dec.Decode(match); err != nil {
+			log.Error("read -lora-match", "err", err)
+			os.Exit(1)
+		}
+	}
 	a, err := comfyvideo.New(comfyvideo.Config{Modality: *modality, Params: params, InputDir: *inputDir, MaxImages: *maxImages, ComfyURL: *comfy, Workflows: workflows, DefaultMode: *defMode, Model: *model,
-		LoraDir: *loraDir, LoraSlots: *loraSlots, MaxLoraBytes: *maxLoraBytes, LoraStripPrefix: *loraStrip,
+		LoraDir: *loraDir, LoraSlots: *loraSlots, MaxLoraBytes: *maxLoraBytes, LoraStripPrefix: *loraStrip, LoraMatch: match,
 		Sizes: strings.Split(*sizes, ","), MinSecs: *minSecs, MaxSecs: *maxSecs, DefSecs: *defSecs, FPS: *fps,
 		FrameMultiple: *frameMultiple, FrameOffset: *frameOffset, Keep: *keep, MaxQueued: *maxQueued, StatePath: *state, OutputDir: *outputDir, Log: log})
 	if err != nil {

@@ -122,6 +122,16 @@ func TestValidateLora(t *testing.T) {
 	if ps := Validate(bad); len(ps) != 2 {
 		t.Fatalf("a bad lora block and price: %v", ps)
 	}
+	withMatch := *lora
+	withMatch.Match = &LoraMatch{KeyContainsAny: []string{"transformer_blocks"}, Dims: []int64{2048}}
+	good := Manifest{Node: "example-node-01", Models: []Model{{ID: "example/image-1", Slots: 1, Modality: "image", Lora: &withMatch}}}
+	if ps := Validate(good); len(ps) != 0 {
+		t.Fatalf("valid lora.match: %v", ps)
+	}
+	withMatch.Match = &LoraMatch{Dims: []int64{0}}
+	if ps := Validate(good); len(ps) != 1 {
+		t.Fatalf("bad lora.match: %v", ps)
+	}
 	param := []Param{{Name: "loras", Type: "string", Default: []byte(`"x"`)}}
 	clash := Manifest{Node: "example-node-01", Models: []Model{{ID: "example/image-1", Slots: 1, Modality: "image", Lora: lora, Params: param}}}
 	if ps := Validate(clash); len(ps) != 1 {

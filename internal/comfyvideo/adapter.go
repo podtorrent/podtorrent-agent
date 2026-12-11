@@ -79,6 +79,10 @@ type Config struct {
 	// LoraStripPrefix, if set, is removed from every tensor name of an uploaded
 	// LoRA whose names all start with it (see stripKeyPrefix). Empty: stored as sent.
 	LoraStripPrefix string
+	// LoraMatch, if set, is the model's lora.match from the manifest: an
+	// upload, or a held file a request names, that does not fit is refused
+	// with 400 (spec: "Does it fit?"). Nil: no check.
+	LoraMatch *protocol.LoraMatch
 }
 
 // job is what the adapter keeps per job: never the prompt text.

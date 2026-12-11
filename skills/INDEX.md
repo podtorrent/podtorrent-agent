@@ -9,6 +9,7 @@ skill for the next one. Several versions behind: do them in order.
 
 | To | From | Skill | What it does |
 | --- | --- | --- | --- |
+| v0.8.0 | v0.7.1 | [migrate-v0.8.0](migrate-v0.8.0/SKILL.md) | Upgrades an existing PodTorrent node (podtorrent-agent, and podtorrent-comfy-video if used) to v0.8.0, which adds client-uploaded and library LoRAs for image and video models and an optional check that refuses a LoRA that does not fit the model. |
 | v0.7.1 | v0.7.0 | [migrate-v0.7.1](migrate-v0.7.1/SKILL.md) | Upgrades an existing PodTorrent node (podtorrent-agent, and podtorrent-comfy-video if used) to v0.7.1, which cancels a video job the engine never finishes after 5 minutes instead of holding its slot for 6 hours. |
 | v0.7.0 | v0.6.0 | [migrate-v0.7.0](migrate-v0.7.0/SKILL.md) | Upgrades an existing PodTorrent node (podtorrent-agent, and podtorrent-comfy-video if used) to v0.7.0 and, where the node's models need it, declares reference images, extra request parameters and image models in manifest.json. |
 

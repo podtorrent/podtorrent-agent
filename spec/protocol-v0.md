@@ -422,6 +422,53 @@ A node offers LoRAs per model, in the manifest:
 | `cache_bytes` | Disk the node keeps for LoRAs, node-wide, at least `max_bytes` (the smallest value if models differ). When a new one does not fit, the node deletes the least recently used ones that no request in flight is using. A node that cannot make room answers `lora_error`. |
 | `price_extra` | Optional. Added to the model's unit price (`per_image` or `per_video_second`) for a request that uses at least one LoRA. |
 | `library` | Optional. LoRAs the operator provides, selectable by every client by name (see Library LoRAs). Up to 32 entries. |
+| `match` | Optional. What a LoRA's tensor names and shapes must look like to fit this model (see Does it fit?). Absent: no check. |
+
+### Does it fit?
+
+`base` is only a label, so on its own it cannot tell that a file was made for
+another model. A node may add `match` to `lora`, so a file that cannot work is
+refused before any generation starts:
+
+```json
+"lora": { "base": "example-image-1", "slots": 2, "max_bytes": 2147483648,
+          "cache_bytes": 20000000000,
+          "match": { "key_contains_any": ["transformer_blocks"],
+                     "key_contains_none": ["double_blocks", "single_blocks"],
+                     "dims": [2048, 4096] } }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `key_contains_any` | Up to 32 strings of 1 to 64 characters. At least one tensor name in the file contains one of them. |
+| `key_contains_none` | Up to 32 strings of 1 to 64 characters. No tensor name contains any of them. |
+| `dims` | Up to 32 integers, each at least 1: the model's hidden sizes. At least one tensor of two or more dimensions has a dimension equal to one of them (a LoRA's two small matrices have the model's size on one side and the rank on the other). |
+
+- Every field that is set must hold; a field that is absent, or empty, checks
+  nothing. An absent or empty `match` accepts every file.
+- The check reads **only the tensor names and shapes** from the safetensors
+  header, never the weights. Names are compared as plain, case-sensitive
+  substrings.
+- Trainers name the same layers differently (a diffusers-style `transformer.`
+  prefix, ComfyUI's `diffusion_model.`, kohya's `lora_unet_` with underscores
+  instead of dots). A declaration should therefore use stems that all of them
+  share (`transformer_blocks`, not `transformer.transformer_blocks.`), and
+  avoid separators and layer numbers. Declare only what is certain: when in
+  doubt, leave it out, because a wrong refusal costs a client a good file.
+- A node holding several models that declare `lora` has one store, and a
+  `lora_put` does not say which model the file is for: the node refuses it
+  only if it fits none of the models' matches, and takes any file if one of
+  those models declares no `match`.
+- The node checks when it receives a LoRA, by reading the header as it passes
+  through, and stops the download at the header: `lora_error` with a short
+  `message` (for example `does not fit the model: no tensor name contains any
+  of ["transformer_blocks"]`). Adapters for the engine check again when a
+  request names a LoRA, which also covers library files, and refuse a
+  request that names a file that does not fit with 400 naming the LoRA's
+  `sha256`; they queue nothing.
+- A network that reads the manifest may run the same check at upload, from the
+  header it already parses, and answer the client at once. A network that does
+  not know `match` ignores it; nodes still refuse.
 
 ### Library LoRAs
 
@@ -476,6 +523,8 @@ bytes, a `url`, and `expires` (Unix seconds). The node:
 4. Checks that the bytes it received are `size` long and hash to `sha256`, and
    answers `lora_ready`; otherwise `lora_error`. The engine checks the same
    (see Engine requests), so a wrong file is never kept.
+5. If the model declares `lora.match` (see Does it fit?), refuses a file whose
+   header does not fit it with `lora_error`.
 
 The download is the **only** URL a node fetches, and it is limited:
 
