@@ -24,6 +24,7 @@ type (
 	Param        = protocol.Param
 	Hop          = protocol.Hop
 	Lora         = protocol.Lora
+	LoraMatch    = protocol.LoraMatch
 )
 
 // Load reads a manifest file. It fails if the file is not valid JSON or has

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0 (2026-12-11)
+
 - Client-uploaded LoRAs for image and video models (spec: "LoRAs"; additive).
   New optional manifest block `models[].lora`; link messages `lora_put`,
   `lora_drop`, `lora_ready`, `lora_error`; `status.loras`, `welcome.lora_hosts`;
@@ -14,6 +16,17 @@
   `-max-lora-bytes`, and the `{{lora1}}`, `{{lora1_scale}}`, … placeholders.
   **Upgrade the agent before adding `lora` to a manifest.** See
   `docs/comfyui-video.md`.
+- Library LoRAs: an operator lists LoRAs of their own in `lora.library`, which
+  every client may name without uploading (spec: "Library LoRAs").
+- Refuse a LoRA that does not fit the model before any generation starts:
+  optional `lora.match` in the manifest (`key_contains_any`,
+  `key_contains_none`, `dims`; spec: "Does it fit?"). Only tensor names and
+  shapes in the safetensors header are read. The agent checks each `lora_put`
+  while it streams (stopping at the header, answering `lora_error`), and
+  `podtorrent-comfy-video` (new flag `-lora-match`) checks again before it
+  queues a request, so library files are covered; the request gets a 400 naming
+  the LoRA's `sha256`. Absent `match` means no check; networks that do not know
+  the field ignore it.
 
 ## 0.7.1 (2026-12-06)
 

@@ -62,6 +62,9 @@ func checkLoraConfig(cfg Config) error {
 	if cfg.LoraSlots < 0 || cfg.LoraSlots > protocol.MaxLoraSlots {
 		return fmt.Errorf("lora slots must be from 0 to %d", protocol.MaxLoraSlots)
 	}
+	if err := cfg.LoraMatch.Check(); err != nil {
+		return err
+	}
 	if cfg.LoraSlots > 0 {
 		if cfg.LoraDir == "" {
 			return errors.New("lora slots need the lora dir (ComfyUI's models/loras folder)")
@@ -200,9 +203,35 @@ func (a *Adapter) parseLoras(raw json.RawMessage) ([]loraRef, error) {
 		if _, err := os.Stat(filepath.Join(a.cfg.LoraDir, loraFile(ref.sha))); err != nil {
 			return nil, fmt.Errorf("lora %s is not held by this node", ref.sha[:12])
 		}
+		if err := a.checkFit(ref.sha); err != nil {
+			return nil, fmt.Errorf("loras[%d]: lora %s does not fit this model: %v", i, ref.sha, err)
+		}
 		refs = append(refs, ref)
 	}
 	return refs, nil
+}
+
+// checkFit reads the held file's safetensors header (names and shapes only)
+// and applies the model's lora.match. A file that cannot be read passes: the
+// engine refuses a bad file, and a mismatch must be certain.
+func (a *Adapter) checkFit(sha string) error {
+	if a.cfg.LoraMatch.Empty() {
+		return nil
+	}
+	f, err := os.Open(filepath.Join(a.cfg.LoraDir, loraFile(sha)))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	hdr, err := readSafetensorsHeader(f, st.Size())
+	if err != nil {
+		return nil
+	}
+	return a.cfg.LoraMatch.Fit(hdr)
 }
 
 // fillLoras sets the {{loraN}} and {{loraN_scale}} values: the request's LoRAs
@@ -305,6 +334,10 @@ func (a *Adapter) putLora(w http.ResponseWriter, r *http.Request) {
 	hdr, err := readSafetensorsHeader(body, size)
 	if err != nil {
 		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := a.cfg.LoraMatch.Fit(hdr); err != nil {
+		apiError(w, http.StatusBadRequest, fmt.Sprintf("lora %s does not fit this model: %v", sha, err))
 		return
 	}
 	tmp, err := os.CreateTemp(a.cfg.LoraDir, loraPrefix+sha+".part-*")
