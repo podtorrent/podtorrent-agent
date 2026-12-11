@@ -29,5 +29,12 @@
       "path": "skills/migrate-v0.8.0/SKILL.md",
       "url": "https://raw.githubusercontent.com/podtorrent/podtorrent-agent/v0.8.0/skills/migrate-v0.8.0/SKILL.md"
     }
-  ]
+  ],
+  "install": {
+    "id": "install",
+    "kind": "install",
+    "summary": "Installs and starts a new PodTorrent node: downloads the latest podtorrent-agent release, checks it, writes a manifest for the operator's own OpenAI-compatible engine, and connects the machine to the network once the operator has a node token.",
+    "path": "skills/install/SKILL.md",
+    "url": "https://raw.githubusercontent.com/podtorrent/podtorrent-agent/main/skills/install/SKILL.md"
+  }
 }
