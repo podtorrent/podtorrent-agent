@@ -87,6 +87,7 @@ Every value is a claim the network will check against measured behaviour.
 | `tiers` | no | Work you accept: `["interactive", "batch"]` (default both). |
 | `price.per_mtok_in`, `price.per_mtok_out` | no | Your price per million input and output tokens, in USD. |
 | `price.per_mtok_in_cached` | no | Price for input tokens served from your cache (default `per_mtok_in`). |
+| `price.per_video_second_by_size` | no | Video models: your price per second for each size the model accepts, such as `{ "832x480": 0.04, "1280x720": 0.08 }`. Requests for a size not listed are not sent to you. `per_video_second` is then required: it is the rate for a request that names no size. Keep the sizes equal to the ones your engine adapter allows. |
 | `price.batch` | no | Your batch-tier price, same fields (default the main price). |
 
 ### Tiers and pricing

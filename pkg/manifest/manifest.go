@@ -6,9 +6,12 @@ package manifest
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/podtorrent/podtorrent-agent/internal/protocol"
@@ -189,7 +192,42 @@ func checkPrice(add func(string, string, ...any), field string, p *Price) {
 	if p.PerMtokIn < 0 || p.PerMtokOut < 0 || p.PerMtokInCached < 0 || p.PerVideoSecond < 0 || p.PerImage < 0 {
 		add(field, "prices must not be negative")
 	}
+	if len(p.PerVideoSecondBySize) > 0 {
+		if p.PerVideoSecond <= 0 {
+			add(field+".per_video_second", "is required (and above 0) when per_video_second_by_size is set: it is the rate for a request without a size")
+		}
+		keys := make([]string, 0, len(p.PerVideoSecondBySize))
+		for k := range p.PerVideoSecondBySize {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := p.PerVideoSecondBySize[k]
+			if !validSize(k) {
+				add(field+".per_video_second_by_size", "key %q must be WIDTHxHEIGHT, like \"1280x720\"", k)
+			}
+			if v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+				add(field+".per_video_second_by_size", "price for %q must be a number of at least 0", k)
+			}
+		}
+	}
 	checkPrice(add, field+".batch", p.Batch)
+}
+
+// validSize reports whether s is WIDTHxHEIGHT with positive whole numbers and
+// a lowercase x, as a request's size is written.
+func validSize(s string) bool {
+	w, h, ok := strings.Cut(s, "x")
+	if !ok {
+		return false
+	}
+	for _, d := range []string{w, h} {
+		n, err := strconv.Atoi(d)
+		if err != nil || n <= 0 || strconv.Itoa(n) != d {
+			return false
+		}
+	}
+	return true
 }
 
 // reservedParams are request fields the network and engines already define;

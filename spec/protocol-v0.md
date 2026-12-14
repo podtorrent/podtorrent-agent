@@ -236,6 +236,7 @@ Sent in `hello`. Extra fields are allowed and ignored.
 | `models[].pipeline` | Optional. The engine serves this model as the head of a layer-split pipeline (see below). |
 | `models[].lora` | Optional. The model takes LoRAs that clients upload (see LoRAs). Image and video models only. Default: not offered. |
 | `per_video_second` | In `price` (node-wide or per model, and in `batch`): USD per second of generated video. Used for `video` models instead of the token prices, which may then be omitted. |
+| `per_video_second_by_size` | Optional, in `price` (same places as `per_video_second`): USD per second of generated video for each `size` the model accepts. Keys are `WIDTHxHEIGHT` (positive integers, lowercase `x`), written as a request's `size` is; values are numbers >= 0. The keys are the sizes the node accepts. When the map is present, `per_video_second` is required and is the rate for a request that omits `size`. A `batch` price may carry its own map; without one it uses the main map. See Video. |
 | `per_image` | In `price` (same places): USD per generated image. Used for `image` models instead of the token prices, which may then be omitted. |
 
 - `models[].id` is matched exactly against the client's `model`.
@@ -298,6 +299,28 @@ usually `video/mp4`, sent as base64 chunks).
   `null`, and `video_seconds` (the engine's `seconds` as a number) and `size`.
   The network compares `video_seconds` too, and prices it at
   `per_video_second`.
+- `size` in the receipt is written `WIDTHxHEIGHT` and is the size the engine
+  actually rendered, which may differ from the requested one if the engine
+  rounds to a grid of its own.
+
+### Pricing by size
+
+A node may declare `price.per_video_second_by_size` (see the manifest table).
+A node without the map is priced at `per_video_second` for every request, as
+before.
+
+- A request whose `size` is in the map is priced at that entry. A request
+  without `size` (or with `auto`) is priced at `per_video_second`. A request
+  whose `size` is not in the map is not sent to the node.
+- The network fixes the rate when it picks the node, from the requested size,
+  and bills `video_seconds` at that rate. If the receipt's `size` is in the map
+  with a lower rate, the network bills that lower rate. It never bills above
+  the rate it quoted. A receipt `size` that is higher or not in the map is
+  billed at the quoted rate.
+- A `price_extra.per_video_second` for LoRAs is a flat per-second addition at
+  every size.
+- The network may send a `seed` the client did not choose; see Model
+  parameters.
 
 ## Model parameters
 
@@ -320,7 +343,7 @@ differ from model to model. A node declares what its model takes in
 | `type` | `string`, `integer`, `number` or `boolean`. |
 | `min`, `max` | Optional bounds for `integer` and `number`. |
 | `enum` | Optional allowed values for `string`. |
-| `default` | Used when the request omits the field. Informational for the network, binding for the engine. |
+| `default` | Used when the request omits the field. Informational for the network, binding for the engine. The network does not fill in declared parameters; the one field it may add itself is a video request's `seed` (below). |
 | `required` | The request must set it. |
 
 - **Standard fields** need no declaration. Video: `model`, `prompt`, `seconds`,
@@ -333,7 +356,9 @@ differ from model to model. A node declares what its model takes in
   gets a 400 from the network that names it. A node never silently drops a
   field, and an engine that gets one it does not know also answers 400 with
   its name.
-- `seed` is a whole number from 0 to 2^53. `quality` picks a quality mode the
+- `seed` is a whole number from 0 to 2^53. When a video request omits it, the
+  network may add a random one before sending, so that the clip can be
+  reproduced; the node uses the `seed` it receives. `quality` picks a quality mode the
   node offers, `auto` meaning its default.
 - `loras` is a standard field, for models that declare `lora` (see LoRAs). For
   any other model it is not accepted and gets the same 400 as an unknown

@@ -148,7 +148,7 @@ still starting, so the agent can connect first.
 | `-comfy` | `http://127.0.0.1:8188` | ComfyUI base URL. |
 | `-workflow` | `workflow.json` | The exported, marked workflow. |
 | `-model` | (required) | Model id, as in the manifest. |
-| `-sizes` | `832x480,480x832,640x640` | Allowed sizes; the first is used when a request gives none. Others get 400. |
+| `-sizes` | `832x480,480x832,640x640` | Allowed sizes; the first is used when a request gives none. Others get 400. To price by size, list the same sizes in the manifest's `price.per_video_second_by_size`; the receipt reports the size rendered as `WIDTHxHEIGHT`. |
 | `-min-seconds`, `-max-seconds`, `-default-seconds` | 5, 15, 5 | Allowed clip lengths. |
 | `-fps` | 24 | Sets `{{frames}}`. |
 | `-frame-multiple`, `-frame-offset` | 0, 1 | For models that need n×multiple+offset frames: 8 and 1 for 8n+1, 17 and 5 for MiniMax-H3's 17n+5. The count nearest seconds × fps is used. |

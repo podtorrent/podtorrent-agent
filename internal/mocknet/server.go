@@ -30,6 +30,8 @@ type Server struct {
 
 	// Receipts counts node receipts whose signature checked out.
 	Receipts atomic.Int64
+	// LastReceipt is the most recent receipt that checked out.
+	LastReceipt atomic.Pointer[protocol.Receipt]
 
 	// LoraHosts is sent in welcome: hosts, besides this server's own, that
 	// nodes may download LoRAs from.
@@ -171,6 +173,8 @@ func (s *Server) receipt(nodeKey string, m protocol.Message) (protocol.Message, 
 		return protocol.Message{}, false
 	}
 	s.Receipts.Add(1)
+	last := rc
+	s.LastReceipt.Store(&last)
 	rc.Tier, rc.NodeSig = "interactive", &m.Sig
 	b, _ := json.Marshal(rc)
 	return protocol.Message{Type: "receipt", ID: m.ID, Receipt: string(b),

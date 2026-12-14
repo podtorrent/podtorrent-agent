@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.9.0 (2026-12-14)
+
+- Video pricing by size (spec: "Pricing by size"; additive). New optional
+  `price.per_video_second_by_size`, a map of `WIDTHxHEIGHT` to USD per second;
+  its keys are the sizes the model accepts, and `per_video_second` is then
+  required as the rate for a request without a size. The manifest check
+  validates it. A video receipt's `size` is `WIDTHxHEIGHT`, the size actually
+  rendered. When a video request omits `seed` the network may add one; the
+  node uses the one it gets. A node without the map is unaffected.
+  **Declare the map only once the network you connect to supports it.**
+
 ## 0.8.0 (2026-12-11)
 
 - Client-uploaded LoRAs for image and video models (spec: "LoRAs"; additive).

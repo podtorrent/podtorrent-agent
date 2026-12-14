@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"math"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -141,5 +142,30 @@ func TestValidateLora(t *testing.T) {
 	free := Manifest{Node: "example-node-01", Models: []Model{{ID: "example/image-1", Slots: 1, Modality: "image", Params: param}}}
 	if ps := Validate(free); len(ps) != 0 {
 		t.Fatalf("a param named loras on a model without lora: %v", ps)
+	}
+}
+
+func TestValidateVideoPriceBySize(t *testing.T) {
+	m := func(p *Price) Manifest {
+		return Manifest{Node: "example-node-01", Models: []Model{{ID: "example/video-1", Slots: 1, Modality: "video", Price: p}}}
+	}
+	ok := m(&Price{PerVideoSecond: 0.08, PerVideoSecondBySize: map[string]float64{"832x480": 0.04, "1280x720": 0.08},
+		Batch: &Price{PerVideoSecond: 0.05, PerVideoSecondBySize: map[string]float64{"832x480": 0.02}}})
+	if ps := Validate(ok); len(ps) != 0 {
+		t.Fatalf("valid map: %v", ps)
+	}
+	for name, p := range map[string]*Price{
+		"no default rate": {PerVideoSecondBySize: map[string]float64{"832x480": 0.04}},
+		"bad key":         {PerVideoSecond: 0.08, PerVideoSecondBySize: map[string]float64{"720p": 0.04}},
+		"uppercase x":     {PerVideoSecond: 0.08, PerVideoSecondBySize: map[string]float64{"832X480": 0.04}},
+		"zero side":       {PerVideoSecond: 0.08, PerVideoSecondBySize: map[string]float64{"0x480": 0.04}},
+		"leading zero":    {PerVideoSecond: 0.08, PerVideoSecondBySize: map[string]float64{"0832x480": 0.04}},
+		"negative":        {PerVideoSecond: 0.08, PerVideoSecondBySize: map[string]float64{"832x480": -1}},
+		"nan":             {PerVideoSecond: 0.08, PerVideoSecondBySize: map[string]float64{"832x480": math.NaN()}},
+		"bad batch map":   {PerVideoSecond: 0.08, Batch: &Price{PerVideoSecondBySize: map[string]float64{"832x480": 0.04}}},
+	} {
+		if ps := Validate(m(p)); len(ps) == 0 {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
