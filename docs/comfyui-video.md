@@ -88,6 +88,48 @@ them: `-workflow best=h3.json,fast=h3-fast.json`. Clients pick one with
 `"quality": "fast"` in the request; the first is the default. The price per
 second is the same for every mode.
 
+### LoRAs
+
+A LoRA is a small add-on file (`.safetensors`, in ComfyUI's `models/loras`)
+that changes a model's look or subject without a new copy of the model. It
+must match the base model it was trained for. This program needs no special
+support: a LoRA is a `LoraLoader` node in your workflow. There are two ways to
+offer one.
+
+**A LoRA that belongs to a model.** Put the file name in the exported
+workflow's loader node and serve it under its own model id, with its own price:
+
+```json
+"lora": { "class_type": "LoraLoaderModelOnly",
+          "inputs": { "model": ["unet", 0], "lora_name": "my-style-v2.safetensors",
+                      "strength_model": 0.8 } }
+```
+
+Run one `podtorrent-comfy-video` per model id (`-model example/image-1+my-style-v2`)
+and list each id in your manifest. Clients pick it with `model`.
+
+**A LoRA the client chooses.** Use placeholders for the file and its strength,
+and declare them as [extra parameters](#extra-parameters):
+
+```json
+"inputs": { "model": ["unet", 0], "lora_name": "{{lora}}", "strength_model": "{{lora_scale}}" }
+```
+
+```json
+[
+  { "name": "lora", "type": "string", "enum": ["my-style-v2.safetensors", "other.safetensors"],
+    "default": "my-style-v2.safetensors" },
+  { "name": "lora_scale", "type": "number", "min": 0, "max": 2, "default": 0 }
+]
+```
+
+The request sets `"lora": "other.safetensors", "lora_scale": 0.8`. A file that
+is not in the `enum` gets a 400 that names it. A loader always needs a file, so
+a scale of 0 is how a request uses none.
+
+The price per second or per image is the same whichever LoRA a request picks.
+To charge more for a LoRA, serve it as its own model id (the first way).
+
 ## 3. Run it
 
 ```bash
@@ -119,6 +161,7 @@ still starting, so the agent can connect first.
 | `-lora-dir` | (none) | ComfyUI's `models/loras` folder. Required with `-lora-slots`. |
 | `-max-lora-bytes` | 2 GiB | Largest LoRA file accepted. |
 | `-lora-strip-prefix` | (none) | Removes this prefix from the tensor names of an uploaded LoRA whose names all start with it. See [Client-uploaded LoRAs](#client-uploaded-loras). |
+| `-lora-match` | (none) | The model's `lora.match` from your manifest, as JSON or `@file`. A LoRA whose tensor names and shapes do not fit is refused with 400. See [Refusing a LoRA that does not fit](#refusing-a-lora-that-does-not-fit). |
 | `-keep` | 24h | Ended jobs are forgotten after this, and their content then returns 404. |
 | `-output-dir` | (none) | ComfyUI's `output` folder. If set, a job's clip is deleted when the job is forgotten. Otherwise ComfyUI keeps it. |
 | `-state` | `comfy-video-jobs.json` | Jobs are kept here across restarts (ids, status, file names; no prompts). Empty keeps them in memory only. |
@@ -209,6 +252,39 @@ and it removes the prefix when it stores such a file. Only the header changes
 (same length, same offsets), and the file keeps the name the agent knows it by.
 A file with some other key style is stored as it came. Leave the flag off for
 models whose ComfyUI loader expects the prefix.
+
+### Refusing a LoRA that does not fit
+
+A LoRA made for another base model loads without error and gives bad output.
+If you know what your model's LoRAs look like, say so in the manifest and give
+the same thing to this program, and a file that cannot work is refused before
+any generation starts:
+
+```json
+"lora": { "base": "example-video-1", "slots": 2, "max_bytes": 2147483648,
+          "cache_bytes": 20000000000,
+          "match": { "key_contains_any": ["transformer_blocks"],
+                     "key_contains_none": ["double_blocks", "single_blocks"],
+                     "dims": [2048] } }
+```
+
+```bash
+podtorrent-comfy-video ... -lora-match '{"key_contains_any":["transformer_blocks"],"key_contains_none":["double_blocks","single_blocks"],"dims":[2048]}'
+```
+
+- `key_contains_any`: at least one tensor name contains one of these.
+  `key_contains_none`: no tensor name contains any. `dims`: some matrix in the
+  file has one of these sizes on one side (your model's hidden size).
+- Only tensor names and shapes are read, never the weights.
+- Use stems every trainer's key style shares (`transformer_blocks`, not
+  `transformer.transformer_blocks.0.`): diffusers files start with
+  `transformer.`, ComfyUI's with `diffusion_model.`, kohya's with
+  `lora_unet_` and use underscores for dots. When unsure, leave a field out: a
+  wrong refusal costs a client a good file. No `match` means no check.
+- The agent checks every upload (a `lora_error` says `does not fit the model`)
+  and this program checks again before it queues a request, which also covers
+  library files you place in `-lora-dir` yourself. The request gets a 400 that
+  names the LoRA's `sha256`.
 
 **What it does.**
 

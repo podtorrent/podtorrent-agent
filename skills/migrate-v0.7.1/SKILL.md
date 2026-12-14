@@ -5,6 +5,12 @@ description: Upgrades an existing PodTorrent node (podtorrent-agent, and podtorr
 
 # Migrate a node to v0.7.1
 
+> **This migrates to v0.7.1 only.** Newer versions exist: after this one, continue
+> with the next in the list at <https://podtorrent.com/migrate/> (the newest is
+> <https://podtorrent.com/migrate/latest>), in order. Setting up a new node from
+> scratch? Use <https://podtorrent.com/skills/install> instead, which installs
+> the newest version.
+
 v0.7.1 is a small patch. A video job that the engine never finishes now holds
 its slot for at most 5 minutes (it was 6 hours). On timeout the agent cancels
 the job on the engine (`DELETE /v1/videos/{id}`), reports it failed and frees

@@ -473,7 +473,11 @@ func (a *Agent) loraPut(ctx context.Context, m protocol.Message, hosts []string,
 	reply := func(err error) {
 		if err != nil {
 			a.cfg.Log.Warn("LoRA refused", "sha256", short(m.SHA256), "err", err)
-			_ = send(protocol.Message{Type: "lora_error", SHA256: m.SHA256, Message: err.Error()})
+			msg := err.Error()
+			if len(msg) > 200 {
+				msg = strings.ToValidUTF8(msg[:200], "") + "…"
+			}
+			_ = send(protocol.Message{Type: "lora_error", SHA256: m.SHA256, Message: msg})
 			return
 		}
 		_ = send(protocol.Message{Type: "lora_ready", SHA256: m.SHA256})
@@ -584,6 +588,9 @@ func (s *loraStore) isSynced() bool {
 	return s.synced
 }
 
+// loraMaxHeader bounds the safetensors header read to check a LoRA's fit.
+const loraMaxHeader = 10 << 20
+
 func short(sha string) string {
 	if len(sha) > 12 {
 		return sha[:12]
@@ -614,9 +621,17 @@ func (a *Agent) fetchLora(ctx context.Context, u *url.URL, sha string, size int6
 	idle := newIdleReader(resp.Body, loraIdle, cancel)
 	defer idle.stop()
 	h := sha256.New()
-	body := io.TeeReader(io.LimitReader(idle, size+1), h)
+	tee := io.TeeReader(io.LimitReader(idle, size+1), h)
+	body, fit := io.Reader(tee), (*fitReader)(nil)
+	if matches := a.loraMatches(); len(matches) > 0 {
+		fit = &fitReader{r: tee, matches: matches}
+		body = fit
+	}
 	status, err := a.engineLora(ctx, http.MethodPut, "/v1/loras/"+sha, body, size, nil)
 	switch {
+	case fit != nil && fit.err != nil:
+		// Cut the upload at the header: the engine keeps nothing of a cut file.
+		return fit.err
 	case err != nil && ctx.Err() != nil:
 		return errors.New("download failed")
 	case err != nil:
@@ -631,6 +646,78 @@ func (a *Agent) fetchLora(ctx context.Context, u *url.URL, sha string, size int6
 		return errors.New("hash mismatch")
 	}
 	return nil
+}
+
+// loraMatches returns the fit checks a LoRA must pass, or nil when any is
+// enough: a model that offers LoRAs without a match takes any file. The file
+// must fit at least one model's match, as lora_put does not say which model.
+func (a *Agent) loraMatches() []*protocol.LoraMatch {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []*protocol.LoraMatch
+	for _, mod := range a.manifest.Models {
+		if mod.Lora == nil {
+			continue
+		}
+		if mod.Lora.Match.Empty() {
+			return nil
+		}
+		out = append(out, mod.Lora.Match)
+	}
+	return out
+}
+
+// fitReader passes a LoRA through and, once the safetensors header has gone by,
+// checks it against the models' matches (names and shapes only). On a mismatch
+// it fails the read with err, which stops the upload.
+type fitReader struct {
+	r       io.Reader
+	matches []*protocol.LoraMatch
+	buf     []byte
+	need    int // bytes of header wanted; 0 until the length is known
+	done    bool
+	err     error
+}
+
+func (f *fitReader) Read(p []byte) (int, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	n, err := f.r.Read(p)
+	if n > 0 && !f.done {
+		f.take(p[:n])
+		if f.err != nil {
+			return 0, f.err
+		}
+	}
+	return n, err
+}
+
+func (f *fitReader) take(b []byte) {
+	f.buf = append(f.buf, b...)
+	if f.need == 0 && len(f.buf) >= 8 {
+		n, ok := protocol.HeaderLen(f.buf, loraMaxHeader)
+		if !ok {
+			f.done = true // not for us to judge: the engine refuses a bad file
+			return
+		}
+		f.need = n
+	}
+	if f.need == 0 || len(f.buf) < f.need {
+		return
+	}
+	f.done = true
+	var first error
+	for _, m := range f.matches {
+		err := m.Fit(f.buf[:f.need])
+		if err == nil {
+			return
+		}
+		if first == nil {
+			first = err
+		}
+	}
+	f.err = fmt.Errorf("does not fit the model: %v", first)
 }
 
 // idleReader cancels a transfer that delivers no bytes for d.

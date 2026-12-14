@@ -5,6 +5,12 @@ description: Upgrades an existing PodTorrent node (podtorrent-agent, and podtorr
 
 # Migrate a node to v0.7.0
 
+> **This migrates to v0.7.0 only.** Newer versions exist: after this one, continue
+> with the next in the list at <https://podtorrent.com/migrate/> (the newest is
+> <https://podtorrent.com/migrate/latest>), in order. Setting up a new node from
+> scratch? Use <https://podtorrent.com/skills/install> instead, which installs
+> the newest version.
+
 v0.7.0 adds image inputs, extra model parameters and image models. Every
 change is additive: a node that changes nothing keeps working. Run all steps
 yourself, in order, and report at the end. Stop only if a step fails and its

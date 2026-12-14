@@ -34,6 +34,7 @@ jobs:
           if [ -f "skills/migrate-${GITHUB_REF_NAME}/SKILL.md" ]; then
             cp "skills/migrate-${GITHUB_REF_NAME}/SKILL.md" "dist/migrate-${GITHUB_REF_NAME}.SKILL.md"
           fi
+          cp skills/install/SKILL.md dist/install.SKILL.md
           cd dist && sha256sum * > SHA256SUMS
       - name: GitHub release
         env:

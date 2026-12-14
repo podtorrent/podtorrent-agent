@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -44,6 +45,12 @@ const (
 
 func newLoraEnv(t *testing.T, cacheBytes int64, delay time.Duration) *loraEnv {
 	t.Helper()
+	return newLoraEnvMatch(t, cacheBytes, delay, nil)
+}
+
+// newLoraEnvMatch is newLoraEnv with lora.match declared on the LoRA models.
+func newLoraEnvMatch(t *testing.T, cacheBytes int64, delay time.Duration, match *protocol.LoraMatch) *loraEnv {
+	t.Helper()
 	e := &loraEnv{t: t, files: map[string][]byte{}}
 	files := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, ok := e.files[r.URL.Path]
@@ -71,7 +78,7 @@ func newLoraEnv(t *testing.T, cacheBytes int64, delay time.Duration) *loraEnv {
 	t.Cleanup(net.Close)
 	e.netURL = net.URL
 
-	lora := &protocol.Lora{Base: "mock-base", Slots: 2, MaxBytes: 4000, CacheBytes: cacheBytes}
+	lora := &protocol.Lora{Base: "mock-base", Slots: 2, MaxBytes: 4000, CacheBytes: cacheBytes, Match: match}
 	e.start(client, protocol.Manifest{Node: "lora-node", Models: []protocol.Model{
 		{ID: loraImg, Slots: 2, Modality: "image", Lora: lora, Price: &protocol.Price{PerImage: 0.02}},
 		{ID: loraVideo, Slots: 1, Modality: "video", Lora: lora, Price: &protocol.Price{PerVideoSecond: 0.05}},
@@ -406,5 +413,46 @@ func TestLoraMalformedField(t *testing.T) {
 		if code == 200 || !strings.Contains(out, "loras") {
 			t.Errorf("%s: %d %s", body, code, out)
 		}
+	}
+}
+
+// safetensorsFile builds a safetensors file whose tensors have the given names
+// and shapes, with zeroed data.
+func safetensorsFile(tensors map[string][]int64) []byte {
+	hdr := map[string]any{}
+	var off int64
+	for name, shape := range tensors {
+		n := int64(4)
+		for _, d := range shape {
+			n *= d
+		}
+		hdr[name] = map[string]any{"dtype": "F32", "shape": shape, "data_offsets": []int64{off, off + n}}
+		off += n
+	}
+	h, _ := json.Marshal(hdr)
+	b := binary.LittleEndian.AppendUint64(nil, uint64(len(h)))
+	b = append(b, h...)
+	return append(b, make([]byte, off)...)
+}
+
+func TestLoraPutRefusesAFileThatDoesNotFit(t *testing.T) {
+	e := newLoraEnvMatch(t, 100000, 5*time.Millisecond, &protocol.LoraMatch{KeyContainsAny: []string{"transformer_blocks"}})
+	add := func(name string, tensors map[string][]int64) (string, string, int) {
+		b := safetensorsFile(tensors)
+		e.files["/"+name] = b
+		sum := sha256.Sum256(b)
+		return hex.EncodeToString(sum[:]), "https://example.com/" + name, len(b)
+	}
+	badSha, badURL, badSize := add("other.safetensors", map[string][]int64{"double_blocks.0.attn.lora_A.weight": {4, 64}})
+	err := e.put(badSha, badURL, badSize)
+	if err == nil || !strings.Contains(err.Error(), "does not fit the model") {
+		t.Fatalf("a file of another family: got %v", err)
+	}
+	if got := e.engineLoras(); len(got) != 0 {
+		t.Fatalf("a refused LoRA reached the engine: %v", got)
+	}
+	goodSha, goodURL, goodSize := add("good.safetensors", map[string][]int64{"diffusion_model.transformer_blocks.0.attn1.to_q.lora_A.weight": {4, 64}})
+	if err := e.put(goodSha, goodURL, goodSize); err != nil {
+		t.Fatalf("a file that fits: %v", err)
 	}
 }
