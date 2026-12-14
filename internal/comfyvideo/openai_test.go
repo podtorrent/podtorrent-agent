@@ -502,3 +502,37 @@ func TestReferenceImagesDeletedWithJob(t *testing.T) {
 		t.Errorf("reference image still in the input folder after the job ended: %v", err)
 	}
 }
+
+// The job object, which the agent's receipt is built from, names the size as
+// WIDTHxHEIGHT: the requested one, or the first allowed when none is given. A
+// size the model does not list is refused, never rounded. The seed given is the
+// one the workflow runs with.
+func TestJobSizeIsWidthByHeight(t *testing.T) {
+	fc, comfy := newFakeComfy(".mp4", 1)
+	defer comfy.Close()
+	a, err := comfyvideo.New(cfg(comfyvideo.Config{ComfyURL: comfy.URL}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(a.Handler())
+	defer srv.Close()
+	for body, want := range map[string]string{
+		`{"prompt":"a fox"}`:                           "832x480",
+		`{"prompt":"a fox","size":"auto"}`:             "832x480",
+		`{"prompt":"a fox","size":"640x640"}`:          "640x640",
+		`{"prompt":"a fox","size":"640x640","seed":7}`: "640x640",
+	} {
+		status, job := post(t, srv.URL+"/v1/videos", body)
+		if status != 200 || job["size"] != want {
+			t.Errorf("%s: %d size %v, want %s", body, status, job["size"], want)
+		}
+	}
+	if status, _ := post(t, srv.URL+"/v1/videos", `{"prompt":"a fox","size":"1280x720"}`); status != 400 {
+		t.Errorf("unlisted size: %d, want 400", status)
+	}
+	fc.mu.Lock()
+	defer fc.mu.Unlock()
+	if b, _ := json.Marshal(fc.prompts[3]); !strings.Contains(string(b), `"seed":7`) {
+		t.Errorf("seed 7 not used: %s", b)
+	}
+}

@@ -132,7 +132,8 @@ func TestVideoJob(t *testing.T) {
 		EngineURL:  engine.URL,
 		JobPoll:    10 * time.Millisecond,
 		Manifest: protocol.Manifest{Node: "video-node", Models: []protocol.Model{{ID: video, Slots: 1, Modality: "video",
-			Price: &protocol.Price{PerVideoSecond: 0.05}}}},
+			Price: &protocol.Price{PerVideoSecond: 0.05,
+				PerVideoSecondBySize: map[string]float64{"832x480": 0.03, "1280x720": 0.05}}}}},
 	})
 	go func() { _ = a.Run(ctx) }()
 
@@ -183,6 +184,10 @@ func TestVideoJob(t *testing.T) {
 			t.Fatalf("no video receipt; metrics:\n%s", metrics(a))
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	// The receipt names the size as WIDTHxHEIGHT, and the manifest's price map reached the network.
+	if rc := mn.LastReceipt.Load(); rc == nil || rc.Size != "1280x720" || rc.VideoSeconds == nil || *rc.VideoSeconds != 4 {
+		t.Fatalf("receipt = %+v", rc)
 	}
 	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		if code, _ := call("POST", "/v1/videos", submit); code == 200 {

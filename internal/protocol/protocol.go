@@ -241,8 +241,12 @@ type Price struct {
 	PerMtokOut      float64 `json:"per_mtok_out"`
 	PerMtokInCached float64 `json:"per_mtok_in_cached,omitempty"`
 	PerVideoSecond  float64 `json:"per_video_second,omitempty"` // video models
-	PerImage        float64 `json:"per_image,omitempty"`        // image models
-	Batch           *Price  `json:"batch,omitempty"`            // batch-tier price
+	// PerVideoSecondBySize is the per-second video price for each accepted
+	// size, keyed "WIDTHxHEIGHT". PerVideoSecond is then the rate when a
+	// request names no size.
+	PerVideoSecondBySize map[string]float64 `json:"per_video_second_by_size,omitempty"`
+	PerImage             float64            `json:"per_image,omitempty"` // image models
+	Batch                *Price             `json:"batch,omitempty"`     // batch-tier price
 }
 
 // TotalSlots is the node-wide concurrency limit.
