@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"log/slog"
@@ -106,6 +107,7 @@ func main() {
 		log.Error("config", "err", err)
 		os.Exit(1)
 	}
+	go a.Watch(context.Background()) // live progress of video jobs, when ComfyUI's websocket is reachable
 	go func() {
 		for range time.Tick(10 * time.Minute) {
 			a.Prune()

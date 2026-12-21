@@ -284,7 +284,10 @@ and the engine answers with a job object:
 ```
 
 `status` is `queued`, `in_progress`, `completed` or `failed`; `seconds` may be
-a string or a number. The network later asks for `GET /v1/videos/{id}` (same
+a string or a number. `progress` is an integer from 0 to 100: an engine that
+cannot tell how far a running job is may report a fixed value (such as 50);
+one that can should report values that only rise, and 100 only with
+`completed`. Clients should treat it as an estimate. The network later asks for `GET /v1/videos/{id}` (same
 object) and, once `completed`, `GET /v1/videos/{id}/content` (the clip,
 usually `video/mp4`, sent as base64 chunks).
 

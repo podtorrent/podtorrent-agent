@@ -9,8 +9,13 @@ network ⇄ podtorrent-agent ⇄ podtorrent-comfy-video (127.0.0.1:8100) ⇄ Com
 ```
 
 Each job queues your workflow with ComfyUI's `POST /prompt`; status comes from
-`/history` and `/queue`, and the clip from `/view`. ComfyUI keeps its output
-files as usual. Nothing logs prompts or clips.
+`/history` and `/queue`, and the clip from `/view`. A running job's
+`progress` follows ComfyUI's websocket (`/ws`): the sampler steps make up most
+of the bar, the loaders before them and the decode and save after them the
+rest, and only `completed` reaches 100. If the websocket cannot be reached (an
+older ComfyUI, or a proxy that does not pass websockets) a running job reports
+50, and nothing else changes. ComfyUI keeps its output files as usual. Nothing
+logs prompts or clips.
 
 ## 1. Export the workflow
 
