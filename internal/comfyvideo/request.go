@@ -269,7 +269,7 @@ func (a *Adapter) queue(ctx context.Context, q *request, seed int64) (promptID s
 		a.removeInputs(inputs)
 		return "", nil, err
 	}
-	body, _ := json.Marshal(map[string]any{"prompt": wf, "client_id": "podtorrent-comfy-video"})
+	body, _ := json.Marshal(map[string]any{"prompt": wf, "client_id": a.clientID})
 	var queued struct {
 		PromptID string `json:"prompt_id"`
 	}
@@ -300,6 +300,7 @@ func (a *Adapter) submit(w http.ResponseWriter, r *http.Request) {
 	_, _ = rand.Read(b)
 	j := &job{ID: "video_" + hex.EncodeToString(b), PromptID: promptID, Model: a.cfg.Model, Seconds: q.secs, Size: q.size,
 		Mode: q.mode, Created: time.Now(), Status: "queued", Inputs: inputs, Loras: shas(q.loras)}
+	a.prog.register(promptID, nodeWeights(q.wfRaw))
 	a.mu.Lock()
 	a.prune()
 	a.jobs[j.ID] = j

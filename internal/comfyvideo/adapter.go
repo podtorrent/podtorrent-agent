@@ -6,12 +6,15 @@
 // marks the inputs with placeholders (see Fill); several workflows can be
 // offered as quality modes. Each POST /v1/videos queues the filled workflow
 // with POST /prompt; status comes from /history and /queue, and the clip from
-// /view. Prompts and clips are never logged or stored here.
+// /view, and how far a running job is from ComfyUI's websocket (Watch).
+// Prompts and clips are never logged or stored here.
 package comfyvideo
 
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,6 +121,8 @@ type Adapter struct {
 	// imgLoras counts the image requests being answered per LoRA, so a delete
 	// waits for them. Guarded by mu.
 	imgLoras map[string]int
+	clientID string       // ours on ComfyUI's websocket; prompts are queued with it
+	prog     progressBook // live progress from Watch
 }
 
 // New checks the workflows, loads saved jobs, and returns an adapter.
@@ -191,7 +196,10 @@ func New(cfg Config) (*Adapter, error) {
 		cfg.MaxQueued = 4
 	}
 	cfg.ComfyURL = strings.TrimRight(cfg.ComfyURL, "/")
-	a := &Adapter{cfg: cfg, jobs: map[string]*job{}, imgLoras: map[string]int{}}
+	cid := make([]byte, 6)
+	_, _ = rand.Read(cid)
+	a := &Adapter{cfg: cfg, jobs: map[string]*job{}, imgLoras: map[string]int{},
+		clientID: "podtorrent-comfy-video-" + hex.EncodeToString(cid), prog: progressBook{tracks: map[string]*track{}}}
 	if err := a.initLoras(); err != nil {
 		return nil, err
 	}
@@ -277,10 +285,15 @@ func (a *Adapter) Handler() http.Handler {
 // Call it every few minutes; requests also prune.
 func (a *Adapter) Prune() {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.prune() {
 		a.save()
 	}
+	held := make(map[string]bool, len(a.jobs))
+	for _, j := range a.jobs {
+		held[j.PromptID] = !j.ended()
+	}
+	a.mu.Unlock()
+	a.prog.sweep(func(id string) bool { return held[id] })
 }
 
 func apiError(w http.ResponseWriter, status int, msg string) {
@@ -409,7 +422,10 @@ func (a *Adapter) view(j *job) map[string]any {
 	case "", "queued":
 		status = "queued"
 	case "in_progress":
-		progress = 50
+		progress = 50 // when the websocket cannot say
+		if p, ok := a.prog.percent(j.PromptID); ok {
+			progress = p
+		}
 	case "completed":
 		progress = 100
 	}
@@ -453,6 +469,7 @@ func (a *Adapter) refresh(ctx context.Context, j *job) {
 	}
 	a.mu.Unlock()
 	if status == "completed" || status == "failed" {
+		a.prog.forget(promptID)
 		a.removeInputs(inputs)
 		a.cfg.Log.Info("job ended", "id", j.ID, "status", status)
 	}

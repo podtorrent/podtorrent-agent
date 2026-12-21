@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- `podtorrent-comfy-video` reports real progress for running video jobs. It
+  follows ComfyUI's websocket (`/ws`, `progress` and `executing` events for
+  the prompts it queued) and turns them into 0–99 %: the sampler steps make up
+  most of the bar, decode and save after them the rest, several sampler passes
+  never move it back, and only `completed` is 100. Without the websocket (an
+  older ComfyUI, or a proxy) a running job reports 50, as before. Prompts are
+  now queued with a client id of the adapter's own. The spec says what
+  `progress` means for video jobs (additive). Nothing about prompts or outputs
+  is logged or stored.
+
 ## 0.9.0 (2026-12-14)
 
 - Video pricing by size (spec: "Pricing by size"; additive). New optional
